@@ -125,7 +125,7 @@ public class AuthController {
 
     private String cookie(String value, Duration age) {
         return ResponseCookie.from("refresh", value).httpOnly(true).secure(secure)
-                .sameSite("Strict").path("/api/auth").maxAge(age).build().toString();
+                .sameSite(secure ? "None" : "Strict").path("/api/auth").maxAge(age).build().toString();
     }
 
     private void requireApproved(User u) {

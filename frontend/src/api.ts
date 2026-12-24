@@ -2,7 +2,11 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 
 export type Session = { accessToken: string; fullName: string; role: 'ADMIN' | 'STUDENT'; mustChangePassword: boolean };
 
-export const api = axios.create({ baseURL: '/api', withCredentials: true });
+const BASE_URL = import.meta.env.VITE_API_URL
+  ? `${String(import.meta.env.VITE_API_URL).replace(/\/$/, '')}/api`
+  : '/api';
+
+export const api = axios.create({ baseURL: BASE_URL, withCredentials: true });
 let token = '';
 let pending: Promise<Session> | null = null;
 
@@ -10,7 +14,7 @@ export const setToken = (t: string) => { token = t; };
 
 /** One refresh at a time: replaying a rotated token would sign the user out. */
 export function refresh(): Promise<Session> {
-  pending ??= axios.post<Session>('/api/auth/refresh')
+  pending ??= axios.post<Session>(`${BASE_URL}/auth/refresh`, undefined, { withCredentials: true })
     .then(r => { setToken(r.data.accessToken); return r.data; })
     .finally(() => { pending = null; });
   return pending;

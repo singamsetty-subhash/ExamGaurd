@@ -7,7 +7,6 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.sql.PreparedStatement;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.*;
@@ -134,7 +133,7 @@ public class AdminExamController {
                                        duration_minutes, max_submissions, randomize_questions,
                                        eligibility_type, eligibility_department, status, created_by)
                     VALUES (?,?,?,?,?,?,?,?,?,?,'DRAFT',?)
-                    """, Statement.RETURN_GENERATED_KEYS);
+                    """, new String[]{"id"});
             ps.setString(1, r.title().trim());
             ps.setString(2, blankToNull(r.description()));
             ps.setString(3, blankToNull(r.instructions()));
@@ -276,7 +275,7 @@ public class AdminExamController {
     @Transactional
     void remove(@PathVariable long id) {
         requireExam(id);
-        jdbc.update("UPDATE exams SET deleted_at = NOW(3) WHERE id = ?", id);
+        jdbc.update("UPDATE exams SET deleted_at = NOW() WHERE id = ?", id);
     }
 
     @PostMapping("/{id}/questions")
@@ -293,7 +292,7 @@ public class AdminExamController {
                                            output_format, constraints_text, sample_input, sample_output,
                                            max_marks, time_limit_ms, memory_limit_kb, position)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    """, Statement.RETURN_GENERATED_KEYS);
+                    """, new String[]{"id"});
             ps.setLong(1, id);
             ps.setString(2, set);
             ps.setString(3, q.title().trim());
@@ -342,7 +341,7 @@ public class AdminExamController {
     void deleteQuestion(@PathVariable long examId, @PathVariable long qId) {
         requireExam(examId);
         int updated = jdbc.update(
-                "UPDATE questions SET deleted_at = NOW(3) WHERE id = ? AND exam_id = ? AND deleted_at IS NULL",
+                "UPDATE questions SET deleted_at = NOW() WHERE id = ? AND exam_id = ? AND deleted_at IS NULL",
                 qId, examId);
         if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "Question not found");
     }
@@ -459,7 +458,7 @@ public class AdminExamController {
 
         jdbc.update("""
                 INSERT INTO activity_logs (actor_id, attempt_id, action, details, created_at)
-                VALUES (?, ?, 'RETAKE_GRANTED', ?, ?)
+                VALUES (?, ?, 'RETAKE_GRANTED', ?::jsonb, ?)
                 """, adminId, attemptId, "{\"reason\":\"Admin restarted exam attempt\"}", Timestamp.from(now));
         return true;
     }
@@ -599,6 +598,7 @@ public class AdminExamController {
         if (o == null) return null;
         if (o instanceof Instant i) return i;
         if (o instanceof Timestamp t) return t.toInstant();
+        if (o instanceof java.time.OffsetDateTime odt) return odt.toInstant();
         if (o instanceof java.time.LocalDateTime ldt) return ldt.toInstant(java.time.ZoneOffset.UTC);
         return Instant.parse(o.toString());
     }
