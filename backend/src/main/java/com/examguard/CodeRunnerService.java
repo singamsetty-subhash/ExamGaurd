@@ -16,7 +16,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 /**
- * Runs student code against visible sample input via a configured Judge0 endpoint.
+ * Runs student code against visible sample input via a configured Judge0 endpoint,
+ * or automatically falls back to Wandbox's public sandbox when JUDGE0_URL is unset.
  * Never executes untrusted code on the application host.
  */
 @Service
@@ -29,8 +30,16 @@ public class CodeRunnerService {
             "JAVASCRIPT", 63
     );
 
+    private static final Map<String, String> WANDBOX_COMPILERS = Map.of(
+            "C", "gcc-13.2.0-c",
+            "CPP", "gcc-13.2.0",
+            "JAVA", "openjdk-jdk-21+35",
+            "PYTHON", "cpython-3.15.2",
+            "JAVASCRIPT", "nodejs-20.17.0"
+    );
+
     private final HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(8))
+            .connectTimeout(Duration.ofSeconds(10))
             .build();
     private final ObjectMapper mapper;
     private final String baseUrl;
@@ -55,17 +64,19 @@ public class CodeRunnerService {
     public Map<String, Object> runSample(
             String language, String sourceCode, String stdin, String expectedOutput,
             int timeLimitMs, int memoryLimitKb) {
-        if (!isConfigured()) {
-            throw new ApiException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "Code runner is not configured yet. Set JUDGE0_URL (and optional JUDGE0_API_KEY) to enable Run test case."
-            );
+        if (isConfigured()) {
+            return runJudge0(language, sourceCode, stdin, expectedOutput, timeLimitMs, memoryLimitKb);
         }
+        return runWandbox(language, sourceCode, stdin, expectedOutput);
+    }
+
+    private Map<String, Object> runJudge0(
+            String language, String sourceCode, String stdin, String expectedOutput,
+            int timeLimitMs, int memoryLimitKb) {
         Integer langId = JUDGE0_LANG_IDS.get(language);
         if (langId == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Unsupported language for runner: " + language);
         }
-
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("language_id", langId);
@@ -107,25 +118,118 @@ public class CodeRunnerService {
             Integer memoryKb = root.path("memory").isMissingNode() || root.path("memory").isNull()
                     ? null : root.path("memory").asInt();
 
-            boolean passed = statusId == 3 || (stdout != null && stdout.trim().equals(expectedOutput.trim()));
-
-            Map<String, Object> out = new LinkedHashMap<>();
-            out.put("status", statusDesc);
-            out.put("passed", passed);
-            out.put("input", stdin);
-            out.put("expectedOutput", expectedOutput);
-            out.put("stdout", stdout == null ? "" : stdout);
-            out.put("stderr", stderr == null ? "" : stderr);
-            out.put("compileOutput", compileOutput == null ? "" : compileOutput);
-            out.put("timeSec", time);
-            out.put("memoryKb", memoryKb);
-            return out;
+            boolean passed = statusId == 3 || (statusId == 4 && normalize(stdout).equals(normalize(expectedOutput)));
+            return result(statusDesc, passed, stdin, expectedOutput, stdout, stderr, compileOutput, time, memoryKb);
         } catch (ApiException e) {
             throw e;
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new ApiException(HttpStatus.BAD_GATEWAY, "Could not reach code runner service: " + e.getMessage());
         }
+    }
+
+    private Map<String, Object> runWandbox(
+            String language, String sourceCode, String stdin, String expectedOutput) {
+        String compiler = WANDBOX_COMPILERS.get(language);
+        if (compiler == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Unsupported language for runner: " + language);
+        }
+        // Wandbox saves Java source as prog.java, so strip "public" from "public class Main".
+        String code = "JAVA".equals(language)
+                ? sourceCode.replaceFirst("\\bpublic\\s+class\\s+", "class ")
+                : sourceCode;
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("compiler", compiler);
+            payload.put("code", code);
+            payload.put("stdin", stdin);
+
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create("https://wandbox.org/api/compile.json"))
+                    .timeout(Duration.ofSeconds(25))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(payload)))
+                    .build();
+
+            long t0 = System.nanoTime();
+            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            double elapsedSec = (System.nanoTime() - t0) / 1_000_000_000.0;
+
+            if (resp.statusCode() >= 400) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY,
+                        "Sandbox runner returned HTTP " + resp.statusCode() + ". Please try again.");
+            }
+
+            JsonNode root = mapper.readTree(resp.body());
+            String exitStatus = root.path("status").asText("");
+            String stdout = nullableText(root, "program_output");
+            String stderr = nullableText(root, "program_error");
+            String compileError = nullableText(root, "compiler_error");
+            String compileOut = nullableText(root, "compiler_output");
+            String combinedCompile = joinNonEmpty(compileError, compileOut);
+
+            boolean compiledOk = compileError == null || compileError.isBlank();
+            boolean exitOk = "0".equals(exitStatus);
+            boolean outputMatch = normalize(stdout).equals(normalize(expectedOutput));
+            boolean passed = compiledOk && exitOk && outputMatch;
+
+            String statusDesc;
+            if (!compiledOk && (stdout == null || stdout.isBlank())) {
+                statusDesc = "Compilation Error";
+            } else if (!exitOk) {
+                statusDesc = "Runtime Error";
+            } else if (passed) {
+                statusDesc = "Accepted";
+            } else {
+                statusDesc = "Wrong Answer";
+            }
+
+            return result(
+                    statusDesc,
+                    passed,
+                    stdin,
+                    expectedOutput,
+                    stdout,
+                    stderr,
+                    combinedCompile,
+                    String.format(java.util.Locale.ROOT, "%.2f", elapsedSec),
+                    null
+            );
+        } catch (ApiException e) {
+            throw e;
+        } catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "Could not reach sandbox runner: " + e.getMessage());
+        }
+    }
+
+    private static Map<String, Object> result(
+            String status, boolean passed, String input, String expected,
+            String stdout, String stderr, String compileOutput, String timeSec, Integer memoryKb) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", status);
+        out.put("passed", passed);
+        out.put("input", input);
+        out.put("expectedOutput", expected);
+        out.put("stdout", stdout == null ? "" : stdout);
+        out.put("stderr", stderr == null ? "" : stderr);
+        out.put("compileOutput", compileOutput == null ? "" : compileOutput);
+        out.put("timeSec", timeSec);
+        out.put("memoryKb", memoryKb);
+        return out;
+    }
+
+    private static String normalize(String s) {
+        if (s == null) return "";
+        return s.replace("\r\n", "\n").trim();
+    }
+
+    private static String joinNonEmpty(String a, String b) {
+        String s1 = a == null ? "" : a.trim();
+        String s2 = b == null ? "" : b.trim();
+        if (s1.isEmpty()) return s2;
+        if (s2.isEmpty()) return s1;
+        return s1 + "\n" + s2;
     }
 
     private static String nullableText(JsonNode root, String field) {
