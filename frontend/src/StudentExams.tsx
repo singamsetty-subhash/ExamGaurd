@@ -391,6 +391,21 @@ export function ExamWorkspace() {
   const [codeMap, setCodeMap] = useState<Record<string, string>>({});
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [submitting, setSubmitting] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [runResult, setRunResult] = useState<{
+    codeKey: string;
+    sourceCode: string;
+    status: string;
+    passed: boolean;
+    input?: string;
+    expectedOutput?: string;
+    stdout?: string;
+    stderr?: string;
+    compileOutput?: string;
+    timeSec?: string | null;
+    memoryKb?: number | null;
+    error?: string;
+  } | null>(null);
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'warn' | 'ok' | 'err'; text: string } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(!!document.fullscreenElement);
@@ -649,6 +664,47 @@ export function ExamWorkspace() {
     }, 800);
   };
 
+  async function runTestCase() {
+    if (!ws || !currentQuestion) return;
+    setRunning(true);
+    const runKey = `${currentQuestion.id}:${lang}`;
+    const runCode = currentCode;
+    try {
+      const res = await api.post<{
+        status: string;
+        passed: boolean;
+        input: string;
+        expectedOutput: string;
+        stdout: string;
+        stderr: string;
+        compileOutput: string;
+        timeSec: string | null;
+        memoryKb: number | null;
+      }>(`/student/attempts/${ws.attemptId}/run`, {
+        questionId: currentQuestion.id,
+        language: lang,
+        sourceCode: runCode,
+      });
+      setRunResult({ codeKey: runKey, sourceCode: runCode, ...res.data });
+      if (res.data.passed) {
+        showBanner('ok', 'Sample test case passed — Submit solution is now enabled.');
+      } else {
+        showBanner('warn', `Test case result: ${res.data.status}. Fix your code and run again.`);
+      }
+    } catch (e) {
+      setRunResult({
+        codeKey: runKey,
+        sourceCode: runCode,
+        status: 'Unavailable',
+        passed: false,
+        error: message(e),
+      });
+      showBanner('err', message(e));
+    } finally {
+      setRunning(false);
+    }
+  }
+
   async function submitSolution() {
     if (!ws || !currentQuestion) return;
     setSubmitting(true);
@@ -853,7 +909,7 @@ export function ExamWorkspace() {
             onClick={() => setConfirmFinish(true)}
             className="cursor-pointer rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
           >
-            Finish exam
+            Submit exam
           </button>
         </div>
       </header>
@@ -1081,26 +1137,143 @@ export function ExamWorkspace() {
             />
           </div>
 
-          {/* Action footer */}
-          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/10 bg-slate-900/90 px-4 py-3">
-            <p className="text-xs text-slate-400">
-              Submissions left: <span className="font-semibold text-white">{Math.max(0, ws.maxSubmissions - qSubmissions.length)}</span>
-              <span className="hidden text-slate-500 sm:inline"> · Saved as QUEUED (judge worker not connected locally)</span>
-            </p>
-            <button
-              type="button"
-              disabled={submitting || !currentQuestion || qSubmissions.length >= ws.maxSubmissions}
-              onClick={submitSolution}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {submitting ? (
-                <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+          {/* Sample Test Case Output Console */}
+          {runResult && runResult.codeKey === codeKey && (
+            <div className="shrink-0 border-t border-white/10 bg-slate-900/95 max-h-56 overflow-y-auto px-4 py-3 text-xs">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-bold ring-1 ring-inset ${
+                      runResult.error
+                        ? 'bg-amber-500/15 text-amber-300 ring-amber-400/30'
+                        : runResult.passed
+                          ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-400/30'
+                          : 'bg-rose-500/15 text-rose-300 ring-rose-400/30'
+                    }`}
+                  >
+                    {runResult.passed ? <IconCheckCircle className="h-3.5 w-3.5" /> : <IconAlertTriangle className="h-3.5 w-3.5" />}
+                    {runResult.error ? 'Runner error' : runResult.passed ? 'Test case passed' : runResult.status}
+                  </span>
+                  {runResult.timeSec && <span className="text-slate-400">{runResult.timeSec}s</span>}
+                  {runResult.memoryKb != null && <span className="text-slate-400">{Math.round(runResult.memoryKb / 1024)} MB</span>}
+                  {runResult.passed && runResult.sourceCode !== currentCode && (
+                    <span className="text-amber-300">Code edited — re-run to re-enable submit</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRunResult(null)}
+                  aria-label="Close output"
+                  className="rounded p-1 text-slate-400 hover:bg-white/5 hover:text-white"
+                >
+                  <IconX className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {runResult.error ? (
+                <p className="rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-amber-200">
+                  {runResult.error}
+                </p>
               ) : (
-                <IconSend className="h-3.5 w-3.5" />
+                <div className="space-y-2">
+                  {runResult.compileOutput && (
+                    <pre className="whitespace-pre-wrap rounded-lg bg-rose-950/60 p-2.5 font-mono text-[11px] text-rose-200">
+                      {runResult.compileOutput}
+                    </pre>
+                  )}
+                  {runResult.stderr && (
+                    <pre className="whitespace-pre-wrap rounded-lg bg-rose-950/60 p-2.5 font-mono text-[11px] text-rose-200">
+                      {runResult.stderr}
+                    </pre>
+                  )}
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <div className="rounded-lg border border-white/10 bg-slate-950/80 p-2">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Sample input</span>
+                      <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] text-slate-200">{runResult.input}</pre>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-slate-950/80 p-2">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Expected</span>
+                      <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] text-emerald-300">{runResult.expectedOutput}</pre>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-slate-950/80 p-2">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Your output</span>
+                      <pre className={`mt-1 whitespace-pre-wrap font-mono text-[11px] ${runResult.passed ? 'text-emerald-300' : 'text-rose-300'}`}>
+                        {runResult.stdout || '(empty)'}
+                      </pre>
+                    </div>
+                  </div>
+                </div>
               )}
-              {qSubmissions.length >= ws.maxSubmissions ? 'Submitted' : 'Submit solution'}
-            </button>
-          </div>
+            </div>
+          )}
+
+          {/* Action footer */}
+          {(() => {
+            const samplePassed = !!(
+              runResult &&
+              !runResult.error &&
+              runResult.passed &&
+              runResult.codeKey === codeKey &&
+              runResult.sourceCode === currentCode
+            );
+            return (
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-white/10 bg-slate-900/90 px-4 py-3">
+                <p className="text-xs text-slate-400">
+                  Submissions left: <span className="font-semibold text-white">{Math.max(0, ws.maxSubmissions - qSubmissions.length)}</span>
+                  {qSubmissions.length < ws.maxSubmissions && !samplePassed && (
+                    <span className="hidden text-amber-300/90 sm:inline"> · Pass sample test case to enable Submit</span>
+                  )}
+                </p>
+                <div className="flex items-center gap-2">
+                  {qSubmissions.length >= ws.maxSubmissions ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-300 ring-1 ring-inset ring-emerald-400/30">
+                        <IconCheckCircle className="h-3.5 w-3.5" />
+                        Submitted
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmFinish(true)}
+                        className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
+                      >
+                        <IconSend className="h-3.5 w-3.5" />
+                        Submit exam
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={running || !currentQuestion || !currentCode.trim()}
+                        onClick={runTestCase}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-indigo-400/30 bg-indigo-500/15 px-3.5 py-2 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {running ? (
+                          <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-200/30 border-t-indigo-200" />
+                        ) : (
+                          <IconPlay className="h-3.5 w-3.5" />
+                        )}
+                        Run test case
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submitting || !currentQuestion || !samplePassed}
+                        title={samplePassed ? 'Submit your solution' : 'Run and pass the sample test case first'}
+                        onClick={submitSolution}
+                        className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {submitting ? (
+                          <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                        ) : (
+                          <IconSend className="h-3.5 w-3.5" />
+                        )}
+                        Submit solution
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </section>
       </div>
 
@@ -1112,11 +1285,11 @@ export function ExamWorkspace() {
           aria-modal="true"
         >
           <div className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-6 text-white shadow-2xl">
-            <h2 className="text-lg font-bold">Finish & submit exam?</h2>
+            <h2 className="text-lg font-bold">Submit exam now?</h2>
             <p className="mt-2 text-sm text-slate-300">
               You have submitted solutions for{' '}
               <strong>{new Set(ws.submissions.map(s => s.questionId)).size}</strong> of{' '}
-              <strong>{ws.questions.length}</strong> problems in Set {ws.assignedSet}. Once finished, you cannot re-enter.
+              <strong>{ws.questions.length}</strong> problems in Set {ws.assignedSet}. Once submitted, you cannot re-enter.
             </p>
             <div className="mt-6 flex items-center justify-end gap-2.5">
               <button
@@ -1129,9 +1302,9 @@ export function ExamWorkspace() {
               <button
                 type="button"
                 onClick={finishExam}
-                className="cursor-pointer rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700"
+                className="cursor-pointer rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
               >
-                Submit & finish
+                Confirm & submit
               </button>
             </div>
           </div>

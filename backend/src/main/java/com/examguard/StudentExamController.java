@@ -31,6 +31,7 @@ public class StudentExamController {
             "TAB_HIDDEN", "FOCUS_LOST", "FULLSCREEN_EXIT");
 
     record DraftReq(@NotNull Long questionId, @NotBlank String language, @NotNull String sourceCode) {}
+    record RunReq(@NotNull Long questionId, @NotBlank String language, @NotNull String sourceCode) {}
     record SubmitReq(@NotNull Long questionId, @NotBlank String language,
                      @NotNull String sourceCode, @NotBlank @Size(max = 36) String idempotencyKey) {}
     record HeartbeatReq(String sessionId) {}
@@ -38,10 +39,12 @@ public class StudentExamController {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
+    private final CodeRunnerService runner;
 
-    StudentExamController(JdbcTemplate jdbc, ObjectMapper mapper) {
+    StudentExamController(JdbcTemplate jdbc, ObjectMapper mapper, CodeRunnerService runner) {
         this.jdbc = jdbc;
         this.mapper = mapper;
+        this.runner = runner;
     }
 
     @GetMapping("/exams")
@@ -335,6 +338,39 @@ public class StudentExamController {
                 DO UPDATE SET source_code = EXCLUDED.source_code, saved_at = NOW()
                 """, attemptId, r.questionId(), lang, r.sourceCode());
         return Map.of("savedAt", now);
+    }
+
+    @PostMapping("/attempts/{attemptId}/run")
+    @Transactional
+    Map<String, Object> runSample(@PathVariable long attemptId, Authentication auth,
+                                  @Valid @RequestBody RunReq r) {
+        long studentId = (Long) auth.getPrincipal();
+        Instant now = Instant.now();
+        Map<String, Object> a = requireActiveAttempt(attemptId, studentId, now);
+        long examId = ((Number) a.get("exam_id")).longValue();
+        String assignedSet = (String) a.get("assigned_set");
+        String lang = r.language().trim().toUpperCase(Locale.ROOT);
+        requireAllowedLanguage(examId, lang);
+
+        List<Map<String, Object>> qs = jdbc.queryForList("""
+                SELECT sample_input, sample_output, time_limit_ms, memory_limit_kb
+                FROM questions
+                WHERE id = ? AND exam_id = ? AND question_set = ? AND deleted_at IS NULL
+                """, r.questionId(), examId, assignedSet);
+        if (qs.isEmpty())
+            throw new ApiException(HttpStatus.FORBIDDEN, "Question is not part of your assigned set");
+        if (r.sourceCode().isBlank())
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Write some code before running test cases");
+
+        var q = qs.get(0);
+        return runner.runSample(
+                lang,
+                r.sourceCode(),
+                String.valueOf(q.get("sample_input")),
+                String.valueOf(q.get("sample_output")),
+                ((Number) q.get("time_limit_ms")).intValue(),
+                ((Number) q.get("memory_limit_kb")).intValue()
+        );
     }
 
     @PostMapping("/attempts/{attemptId}/submit-question")
