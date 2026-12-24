@@ -60,7 +60,8 @@ public class SecurityConfig {
                                 "/api/auth/refresh", "/api/auth/logout", "/error").permitAll()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers("/api/student/**").hasRole("STUDENT")
-                        .anyRequest().authenticated())
+                        .requestMatchers("/api/**").authenticated()
+                        .anyRequest().permitAll())
                 .addFilterBefore(jwtFilter(jwt, users), UsernamePasswordAuthenticationFilter.class)
                 .build();
     }
