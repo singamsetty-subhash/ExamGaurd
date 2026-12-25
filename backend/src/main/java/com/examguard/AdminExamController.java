@@ -64,10 +64,12 @@ public class AdminExamController {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
+    private final SubmissionEvaluator evaluator;
 
-    AdminExamController(JdbcTemplate jdbc, ObjectMapper mapper) {
+    AdminExamController(JdbcTemplate jdbc, ObjectMapper mapper, SubmissionEvaluator evaluator) {
         this.jdbc = jdbc;
         this.mapper = mapper;
+        this.evaluator = evaluator;
     }
 
     @GetMapping
@@ -484,11 +486,24 @@ public class AdminExamController {
         return true;
     }
 
+    @PostMapping("/{examId}/attempts/{attemptId}/evaluate")
+    @Transactional
+    Map<String, Object> evaluateAttempt(@PathVariable long examId, @PathVariable long attemptId) {
+        requireExam(examId);
+        List<Long> subIds = jdbc.queryForList(
+                "SELECT id FROM submissions WHERE attempt_id = ? ORDER BY id ASC",
+                Long.class, attemptId);
+        for (Long sid : subIds) {
+            evaluator.evaluateSubmission(sid);
+        }
+        return attemptDetail(examId, attemptId);
+    }
+
     @GetMapping("/{examId}/attempts/{attemptId}")
     Map<String, Object> attemptDetail(@PathVariable long examId, @PathVariable long attemptId) {
         requireExam(examId);
         List<Map<String, Object>> attempts = jdbc.queryForList("""
-                SELECT a.id, a.status, a.assigned_set, a.started_at, a.deadline_at, a.ended_at,
+                SELECT a.id, a.attempt_no, a.status, a.assigned_set, a.started_at, a.deadline_at, a.ended_at,
                        u.full_name, u.email, sp.student_id AS roll_no
                 FROM exam_attempts a
                 JOIN users u ON u.id = a.student_id
@@ -497,10 +512,19 @@ public class AdminExamController {
                 """, attemptId, examId);
         if (attempts.isEmpty()) throw new ApiException(HttpStatus.NOT_FOUND, "Attempt not found");
         var a = attempts.get(0);
+        Instant startedAt = toInstant(a.get("started_at"));
+        Instant endedAt = toInstant(a.get("ended_at"));
+        String assignedSet = String.valueOf(a.get("assigned_set"));
+
+        BigDecimal totalMaxMarks = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(max_marks), 0)
+                FROM questions
+                WHERE exam_id = ? AND question_set = ? AND deleted_at IS NULL
+                """, BigDecimal.class, examId, assignedSet);
 
         List<Map<String, Object>> subs = jdbc.queryForList("""
-                SELECT s.id, s.question_id, q.title AS question_title, s.language, s.source_code,
-                       s.status, s.submitted_at
+                SELECT s.id, s.question_id, q.title AS question_title, q.max_marks,
+                       s.language, s.source_code, s.status, s.score, s.submitted_at
                 FROM submissions s
                 JOIN questions q ON q.id = s.question_id
                 WHERE s.attempt_id = ?
@@ -511,27 +535,151 @@ public class AdminExamController {
                 FROM violations WHERE attempt_id = ? ORDER BY id DESC
                 """, attemptId);
 
+        // Test run stats from activity_logs (TEST_RUN)
+        List<Map<String, Object>> runLogs = jdbc.queryForList("""
+                SELECT details FROM activity_logs
+                WHERE attempt_id = ? AND action = 'TEST_RUN'
+                """, attemptId);
+        int totalRuns = 0, failedRuns = 0, passedRuns = 0;
+        for (var rl : runLogs) {
+            Object parsed = parseJson(rl.get("details"));
+            if (parsed instanceof Map<?, ?> dm) {
+                totalRuns++;
+                if (Boolean.TRUE.equals(dm.get("passed"))) passedRuns++;
+                else failedRuns++;
+            }
+        }
+        int runFailedRatePct = totalRuns > 0 ? (int) Math.round(failedRuns * 100.0 / totalRuns) : 0;
+
+        int overallPassedCases = 0, overallFailedCases = 0;
+        Integer peakMemoryKb = null;
+        long totalTimeMs = 0;
+        int timeSamples = 0;
+        Instant lastSubmittedAt = null;
+        Map<Long, BigDecimal> bestScoreByQ = new HashMap<>();
+
+        List<Map<String, Object>> subOut = new ArrayList<>();
+        for (var s : subs) {
+            long sid = ((Number) s.get("id")).longValue();
+            long qid = ((Number) s.get("question_id")).longValue();
+            String lang = String.valueOf(s.get("language"));
+            String code = String.valueOf(s.get("source_code"));
+            Instant submittedAt = toInstant(s.get("submitted_at"));
+            if (lastSubmittedAt == null || (submittedAt != null && submittedAt.isAfter(lastSubmittedAt))) {
+                lastSubmittedAt = submittedAt;
+            }
+            Long timeTakenSec = (startedAt != null && submittedAt != null)
+                    ? Math.max(0L, java.time.Duration.between(startedAt, submittedAt).getSeconds()) : null;
+
+            BigDecimal score = s.get("score") instanceof BigDecimal bd ? bd : null;
+            if (score != null) {
+                bestScoreByQ.merge(qid, score, (oldV, newV) -> oldV.compareTo(newV) >= 0 ? oldV : newV);
+            }
+
+            List<Map<String, Object>> tcrRows = jdbc.queryForList("""
+                    SELECT sr.test_case_id, tc.hidden, sr.status, sr.time_ms, sr.memory_kb
+                    FROM submission_results sr
+                    LEFT JOIN test_cases tc ON tc.id = sr.test_case_id
+                    WHERE sr.submission_id = ?
+                    ORDER BY tc.position NULLS LAST, sr.test_case_id
+                    """, sid);
+
+            int tcPassed = 0, tcFailed = 0;
+            Integer subMaxTimeMs = null, subMaxMemKb = null;
+            long subSumTime = 0;
+            int subTimeCount = 0;
+            List<Map<String, Object>> tcrOut = new ArrayList<>();
+            for (var r : tcrRows) {
+                String st = String.valueOf(r.get("status"));
+                if ("ACCEPTED".equals(st)) tcPassed++;
+                else tcFailed++;
+                Integer tms = r.get("time_ms") instanceof Number n ? n.intValue() : null;
+                Integer mkb = r.get("memory_kb") instanceof Number n ? n.intValue() : null;
+                if (tms != null) {
+                    subMaxTimeMs = subMaxTimeMs == null ? tms : Math.max(subMaxTimeMs, tms);
+                    subSumTime += tms;
+                    subTimeCount++;
+                    totalTimeMs += tms;
+                    timeSamples++;
+                }
+                if (mkb != null) {
+                    subMaxMemKb = subMaxMemKb == null ? mkb : Math.max(subMaxMemKb, mkb);
+                    peakMemoryKb = peakMemoryKb == null ? mkb : Math.max(peakMemoryKb, mkb);
+                }
+                Map<String, Object> tm = new LinkedHashMap<>();
+                tm.put("testCaseId", ((Number) r.get("test_case_id")).longValue());
+                tm.put("hidden", toBool(r.get("hidden")));
+                tm.put("status", st);
+                tm.put("timeMs", tms);
+                tm.put("memoryKb", mkb);
+                tcrOut.add(tm);
+            }
+            int tcTotal = tcPassed + tcFailed;
+            overallPassedCases += tcPassed;
+            overallFailedCases += tcFailed;
+            Integer failedRatePct = tcTotal > 0 ? (int) Math.round(tcFailed * 100.0 / tcTotal) : null;
+
+            ComplexityEstimator.Estimate est = ComplexityEstimator.estimate(lang, code);
+
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", sid);
+            m.put("questionId", qid);
+            m.put("questionTitle", s.get("question_title"));
+            m.put("maxMarks", s.get("max_marks"));
+            m.put("score", score);
+            m.put("language", lang);
+            m.put("sourceCode", code);
+            m.put("status", s.get("status"));
+            m.put("submittedAt", submittedAt);
+            m.put("timeTakenSec", timeTakenSec);
+            m.put("testCasesPassed", tcPassed);
+            m.put("testCasesFailed", tcFailed);
+            m.put("testCasesTotal", tcTotal);
+            m.put("failedRatePct", failedRatePct);
+            m.put("avgTimeMs", subTimeCount > 0 ? Math.round((double) subSumTime / subTimeCount) : null);
+            m.put("maxTimeMs", subMaxTimeMs);
+            m.put("maxMemoryKb", subMaxMemKb);
+            m.put("timeComplexity", est.timeComplexity());
+            m.put("spaceComplexity", est.spaceComplexity());
+            m.put("testCaseResults", tcrOut);
+            subOut.add(m);
+        }
+
+        BigDecimal autoScore = bestScoreByQ.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        Instant finishRef = endedAt != null ? endedAt : lastSubmittedAt;
+        Long timeTakenTotalSec = (startedAt != null && finishRef != null)
+                ? Math.max(0L, java.time.Duration.between(startedAt, finishRef).getSeconds()) : null;
+        int overallTcTotal = overallPassedCases + overallFailedCases;
+        Integer overallFailedRatePct = overallTcTotal > 0
+                ? (int) Math.round(overallFailedCases * 100.0 / overallTcTotal) : null;
+
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("attemptId", attemptId);
+        out.put("attemptNo", ((Number) a.get("attempt_no")).intValue());
         out.put("fullName", a.get("full_name"));
         out.put("email", a.get("email"));
         out.put("rollNo", nullToEmpty(a.get("roll_no")));
         out.put("status", a.get("status"));
-        out.put("assignedSet", a.get("assigned_set"));
-        out.put("startedAt", toInstant(a.get("started_at")));
+        out.put("assignedSet", assignedSet);
+        out.put("startedAt", startedAt);
         out.put("deadlineAt", toInstant(a.get("deadline_at")));
-        out.put("endedAt", toInstant(a.get("ended_at")));
-        out.put("submissions", subs.stream().map(s -> {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", ((Number) s.get("id")).longValue());
-            m.put("questionId", ((Number) s.get("question_id")).longValue());
-            m.put("questionTitle", s.get("question_title"));
-            m.put("language", s.get("language"));
-            m.put("sourceCode", s.get("source_code"));
-            m.put("status", s.get("status"));
-            m.put("submittedAt", toInstant(s.get("submitted_at")));
-            return m;
-        }).toList());
+        out.put("endedAt", endedAt);
+        out.put("timeTakenTotalSec", timeTakenTotalSec);
+        out.put("autoScore", autoScore);
+        out.put("totalMaxMarks", totalMaxMarks == null ? BigDecimal.ZERO : totalMaxMarks);
+        out.put("overallPassedCases", overallPassedCases);
+        out.put("overallFailedCases", overallFailedCases);
+        out.put("overallTotalCases", overallTcTotal);
+        out.put("overallFailedRatePct", overallFailedRatePct);
+        out.put("avgTimeMs", timeSamples > 0 ? Math.round((double) totalTimeMs / timeSamples) : null);
+        out.put("peakMemoryKb", peakMemoryKb);
+        out.put("runStats", Map.of(
+                "totalRuns", totalRuns,
+                "passedRuns", passedRuns,
+                "failedRuns", failedRuns,
+                "failedRatePct", runFailedRatePct
+        ));
+        out.put("submissions", subOut);
         out.put("violations", violations.stream().map(v -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", ((Number) v.get("id")).longValue());

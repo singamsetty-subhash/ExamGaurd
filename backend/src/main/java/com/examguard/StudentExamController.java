@@ -40,11 +40,13 @@ public class StudentExamController {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final CodeRunnerService runner;
+    private final SubmissionEvaluator evaluator;
 
-    StudentExamController(JdbcTemplate jdbc, ObjectMapper mapper, CodeRunnerService runner) {
+    StudentExamController(JdbcTemplate jdbc, ObjectMapper mapper, CodeRunnerService runner, SubmissionEvaluator evaluator) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.runner = runner;
+        this.evaluator = evaluator;
     }
 
     @GetMapping("/exams")
@@ -363,7 +365,7 @@ public class StudentExamController {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Write some code before running test cases");
 
         var q = qs.get(0);
-        return runner.runSample(
+        Map<String, Object> res = runner.runSample(
                 lang,
                 r.sourceCode(),
                 String.valueOf(q.get("sample_input")),
@@ -371,6 +373,19 @@ public class StudentExamController {
                 ((Number) q.get("time_limit_ms")).intValue(),
                 ((Number) q.get("memory_limit_kb")).intValue()
         );
+        // Record every sample test run (pass or fail) for admin failed-test-rate analytics
+        Map<String, Object> logDetails = new LinkedHashMap<>();
+        logDetails.put("questionId", r.questionId());
+        logDetails.put("language", lang);
+        logDetails.put("passed", Boolean.TRUE.equals(res.get("passed")));
+        logDetails.put("status", res.get("status"));
+        logDetails.put("timeMs", SubmissionEvaluator.parseTimeMs(res.get("timeSec")));
+        logDetails.put("memoryKb", res.get("memoryKb"));
+        jdbc.update("""
+                INSERT INTO activity_logs (actor_id, attempt_id, action, details, created_at)
+                VALUES (?, ?, 'TEST_RUN', ?::jsonb, NOW())
+                """, studentId, attemptId, toJson(logDetails));
+        return res;
     }
 
     @PostMapping("/attempts/{attemptId}/submit-question")
@@ -429,8 +444,17 @@ public class StudentExamController {
                 DO UPDATE SET source_code = EXCLUDED.source_code, saved_at = NOW()
                 """, attemptId, r.questionId(), lang, r.sourceCode());
 
-        return Map.of("id", Objects.requireNonNull(keys.getKey()).longValue(),
-                "status", "QUEUED", "submittedAt", now, "duplicate", false);
+        long subId = Objects.requireNonNull(keys.getKey()).longValue();
+        Map<String, Object> eval = evaluator.evaluateSubmission(subId);
+        String finalStatus = String.valueOf(eval.getOrDefault("status", "QUEUED"));
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", subId);
+        out.put("status", finalStatus);
+        out.put("score", eval.get("score"));
+        out.put("submittedAt", now);
+        out.put("duplicate", false);
+        return out;
     }
 
     @PostMapping("/attempts/{attemptId}/heartbeat")

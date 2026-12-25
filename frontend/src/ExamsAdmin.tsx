@@ -80,6 +80,7 @@ type MonitorAttempt = {
 
 type AttemptDetail = {
   attemptId: number;
+  attemptNo: number;
   fullName: string;
   email: string;
   rollNo: string;
@@ -87,16 +88,65 @@ type AttemptDetail = {
   assignedSet: QSet;
   startedAt: string;
   endedAt: string | null;
+  timeTakenTotalSec: number | null;
+  autoScore: number;
+  totalMaxMarks: number;
+  overallPassedCases: number;
+  overallFailedCases: number;
+  overallTotalCases: number;
+  overallFailedRatePct: number | null;
+  avgTimeMs: number | null;
+  peakMemoryKb: number | null;
+  runStats: {
+    totalRuns: number;
+    passedRuns: number;
+    failedRuns: number;
+    failedRatePct: number;
+  };
   submissions: {
     id: number;
     questionId: number;
     questionTitle: string;
+    maxMarks: number;
+    score: number | null;
     language: string;
     sourceCode: string;
     status: string;
     submittedAt: string;
+    timeTakenSec: number | null;
+    testCasesPassed: number;
+    testCasesFailed: number;
+    testCasesTotal: number;
+    failedRatePct: number | null;
+    avgTimeMs: number | null;
+    maxTimeMs: number | null;
+    maxMemoryKb: number | null;
+    timeComplexity: string;
+    spaceComplexity: string;
+    testCaseResults: {
+      testCaseId: number;
+      hidden: boolean;
+      status: string;
+      timeMs: number | null;
+      memoryKb: number | null;
+    }[];
   }[];
   violations: { id: number; type: string; details: unknown; createdAt: string }[];
+};
+
+const fmtDuration = (sec: number | null) => {
+  if (sec == null) return '—';
+  if (sec < 60) return `${sec}s`;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return h > 0 ? `${h}h ${m}m ${s}s` : `${m}m ${s}s`;
+};
+
+const fmtMem = (kb: number | null) => {
+  if (kb == null) return 'N/A';
+  if (kb >= 1024) return `${(kb / 1024).toFixed(1)} MB`;
+  return `${kb} KB`;
 };
 
 const ALL_LANGS: { value: Language; label: string }[] = [
@@ -614,6 +664,7 @@ export default function ExamsAdmin() {
   const [restartBusy, setRestartBusy] = useState(false);
   const [restartAttemptTarget, setRestartAttemptTarget] = useState<MonitorAttempt | null>(null);
   const [removeAttemptTarget, setRemoveAttemptTarget] = useState<MonitorAttempt | null>(null);
+  const [evaluatingAttempt, setEvaluatingAttempt] = useState(false);
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const notify = useCallback((kind: 'success' | 'error', text: string) => {
@@ -772,6 +823,21 @@ export default function ExamsAdmin() {
       notify('error', message(err));
     } finally {
       setRestartBusy(false);
+    }
+  }
+
+  async function evaluateAttemptNow(attemptId: number) {
+    if (!selected) return;
+    setEvaluatingAttempt(true);
+    try {
+      const res = await api.post<AttemptDetail>(`/admin/exams/${selected.id}/attempts/${attemptId}/evaluate`);
+      setAttemptModal(res.data);
+      await loadMonitor(selected.id);
+      notify('success', 'Submissions evaluated and performance metrics updated.');
+    } catch (e) {
+      notify('error', message(e));
+    } finally {
+      setEvaluatingAttempt(false);
     }
   }
 
@@ -1177,36 +1243,217 @@ export default function ExamsAdmin() {
         {attemptModal && (
           <Modal
             wide
-            title={`${attemptModal.fullName} — Set ${attemptModal.assignedSet}`}
-            subtitle={`${attemptModal.status.replace('_', ' ')} · Started ${fmtDate(attemptModal.startedAt)}`}
+            title={`${attemptModal.fullName} — Set ${attemptModal.assignedSet}${attemptModal.attemptNo > 1 ? ` (Attempt #${attemptModal.attemptNo})` : ''}`}
+            subtitle={`${attemptModal.rollNo ? `${attemptModal.rollNo} · ` : ''}${attemptModal.status.replace('_', ' ')} · Started ${fmtDate(attemptModal.startedAt)}`}
             onClose={() => setAttemptModal(null)}
           >
             <div className="space-y-6">
+              {/* Performance Summary KPIs */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Score</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">
+                    {attemptModal.autoScore} <span className="text-xs font-medium text-slate-400">/ {attemptModal.totalMaxMarks}</span>
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Failed test rate</p>
+                  <p className={`mt-1 text-lg font-bold ${
+                    attemptModal.overallFailedRatePct == null
+                      ? 'text-slate-400'
+                      : attemptModal.overallFailedRatePct === 0
+                        ? 'text-emerald-600'
+                        : 'text-rose-600'
+                  }`}>
+                    {attemptModal.overallFailedRatePct == null ? '—' : `${attemptModal.overallFailedRatePct}%`}
+                  </p>
+                  {attemptModal.overallTotalCases > 0 && (
+                    <p className="text-[11px] text-slate-500">
+                      {attemptModal.overallFailedCases}/{attemptModal.overallTotalCases} failed
+                    </p>
+                  )}
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Time to submit</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">
+                    {fmtDuration(attemptModal.timeTakenTotalSec)}
+                  </p>
+                  {attemptModal.avgTimeMs != null && (
+                    <p className="text-[11px] text-slate-500">Avg run: {attemptModal.avgTimeMs} ms</p>
+                  )}
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Space usage</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">{fmtMem(attemptModal.peakMemoryKb)}</p>
+                  <p className="text-[11px] text-slate-500">Peak memory</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Test runs failed</p>
+                  <p className={`mt-1 text-lg font-bold ${
+                    attemptModal.runStats.totalRuns === 0
+                      ? 'text-slate-400'
+                      : attemptModal.runStats.failedRuns > 0
+                        ? 'text-amber-600'
+                        : 'text-emerald-600'
+                  }`}>
+                    {attemptModal.runStats.totalRuns === 0 ? '—' : `${attemptModal.runStats.failedRatePct}%`}
+                  </p>
+                  {attemptModal.runStats.totalRuns > 0 && (
+                    <p className="text-[11px] text-slate-500">
+                      {attemptModal.runStats.failedRuns}/{attemptModal.runStats.totalRuns} failed
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Submissions & Per-Submission Performance */}
               <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Submissions ({attemptModal.submissions.length})
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Submissions & performance ({attemptModal.submissions.length})
+                  </h3>
+                  {attemptModal.submissions.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={evaluatingAttempt}
+                      onClick={() => evaluateAttemptNow(attemptModal.attemptId)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+                    >
+                      <IconRefresh className={`h-3 w-3 ${evaluatingAttempt ? 'animate-spin' : ''}`} />
+                      {evaluatingAttempt ? 'Evaluating…' : 'Evaluate / re-run'}
+                    </button>
+                  )}
+                </div>
                 {attemptModal.submissions.length === 0 ? (
                   <p className="mt-2 text-sm text-slate-500">No code submitted yet.</p>
                 ) : (
-                  <div className="mt-2 space-y-3">
+                  <div className="mt-3 space-y-4">
                     {attemptModal.submissions.map(s => (
-                      <div key={s.id} className="overflow-hidden rounded-xl border border-slate-200">
-                        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3.5 py-2 text-xs">
-                          <span className="font-semibold text-slate-800">
-                            {s.questionTitle} · {s.language}
-                          </span>
-                          <span className="text-slate-500">
-                            {s.status} · {fmtDate(s.submittedAt)}
-                          </span>
+                      <div key={s.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        {/* Header */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-slate-900">{s.questionTitle}</span>
+                            <span className="rounded-md bg-slate-200/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                              {s.language}
+                            </span>
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ring-1 ring-inset ${
+                                s.status === 'ACCEPTED'
+                                  ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                                  : s.status === 'QUEUED'
+                                    ? 'bg-amber-50 text-amber-700 ring-amber-200'
+                                    : 'bg-rose-50 text-rose-700 ring-rose-200'
+                              }`}
+                            >
+                              {s.status.replace('_', ' ')}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3 text-slate-500">
+                            <span className="font-semibold text-slate-800">
+                              Score: {s.score == null ? '—' : `${s.score} / ${s.maxMarks}`}
+                            </span>
+                            <span>{fmtDate(s.submittedAt)}</span>
+                          </div>
                         </div>
-                        <pre className="max-h-56 overflow-auto bg-slate-950 p-3.5 font-mono text-xs text-slate-100">
-                          {s.sourceCode}
-                        </pre>
+
+                        {/* Performance Metrics Grid */}
+                        <div className="grid grid-cols-2 gap-3 border-b border-slate-100 px-4 py-3 text-xs sm:grid-cols-5">
+                          <div>
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Time to submit</span>
+                            <span className="mt-0.5 block font-semibold text-slate-800">{fmtDuration(s.timeTakenSec)}</span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Exec runtime</span>
+                            <span className="mt-0.5 block font-semibold text-slate-800">
+                              {s.maxTimeMs == null ? '—' : `${s.avgTimeMs} ms avg · ${s.maxTimeMs} ms max`}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Space usage</span>
+                            <span className="mt-0.5 block font-semibold text-slate-800">{fmtMem(s.maxMemoryKb)}</span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Time complexity (est.)</span>
+                            <span className="mt-0.5 inline-flex rounded-md bg-indigo-50 px-2 py-0.5 font-mono font-bold text-indigo-700">
+                              {s.timeComplexity}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Space complexity (est.)</span>
+                            <span className="mt-0.5 inline-flex rounded-md bg-violet-50 px-2 py-0.5 font-mono font-bold text-violet-700">
+                              {s.spaceComplexity}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Failed Test Case Rate Bar */}
+                        {s.testCasesTotal > 0 && (
+                          <div className="border-b border-slate-100 px-4 py-2.5 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-slate-700">
+                                Failed test case rate:{' '}
+                                <span className={s.testCasesFailed > 0 ? 'text-rose-600' : 'text-emerald-600'}>
+                                  {s.testCasesFailed} / {s.testCasesTotal} failed ({s.failedRatePct}%)
+                                </span>
+                              </span>
+                              <span className="text-emerald-700 font-semibold">{s.testCasesPassed} passed</span>
+                            </div>
+                            <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-emerald-100">
+                              <div
+                                className="h-full rounded-full bg-rose-500 transition-all"
+                                style={{ width: `${s.failedRatePct ?? 0}%` }}
+                              />
+                            </div>
+
+                            {s.testCaseResults.length > 0 && (
+                              <div className="mt-2.5 overflow-x-auto">
+                                <table className="w-full text-left text-[11px]">
+                                  <thead>
+                                    <tr className="text-slate-400">
+                                      <th className="py-1 pr-3 font-semibold">Case</th>
+                                      <th className="py-1 pr-3 font-semibold">Type</th>
+                                      <th className="py-1 pr-3 font-semibold">Result</th>
+                                      <th className="py-1 pr-3 font-semibold">Runtime</th>
+                                      <th className="py-1 font-semibold">Memory</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {s.testCaseResults.map((tc, idx) => (
+                                      <tr key={tc.testCaseId}>
+                                        <td className="py-1.5 pr-3 font-mono text-slate-600">#{idx + 1}</td>
+                                        <td className="py-1.5 pr-3 text-slate-500">{tc.hidden ? 'Hidden' : 'Sample'}</td>
+                                        <td className="py-1.5 pr-3">
+                                          <span className={`font-semibold ${tc.status === 'ACCEPTED' ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                            {tc.status.replace('_', ' ')}
+                                          </span>
+                                        </td>
+                                        <td className="py-1.5 pr-3 text-slate-600">{tc.timeMs == null ? '—' : `${tc.timeMs} ms`}</td>
+                                        <td className="py-1.5 text-slate-600">{fmtMem(tc.memoryKb)}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <details className="group">
+                          <summary className="cursor-pointer select-none px-4 py-2 text-xs font-semibold text-indigo-600 hover:bg-slate-50">
+                            View submitted source code
+                          </summary>
+                          <pre className="max-h-56 overflow-auto bg-slate-950 p-3.5 font-mono text-xs text-slate-100">
+                            {s.sourceCode}
+                          </pre>
+                        </details>
                       </div>
                     ))}
                   </div>
                 )}
+                <p className="mt-2 text-[11px] text-slate-400">
+                  Time and space complexity values are static heuristic estimates based on loops, recursion, sorting, and allocations.
+                </p>
               </div>
 
               <div>

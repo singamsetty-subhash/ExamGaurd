@@ -20,7 +20,7 @@ RUN mvn -q -B package -DskipTests
 # 3. Runtime image with built-in compilers for C, C++, Java, Python, and JavaScript
 FROM eclipse-temurin:17-jdk
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc g++ python3 nodejs \
+    gcc g++ python3 nodejs time \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -59,6 +59,7 @@ public class CodeRunnerService {
     private final boolean hasGpp;
     private final boolean hasJavac;
     private final boolean hasNode;
+    private final boolean hasGnuTime;
 
     CodeRunnerService(
             ObjectMapper mapper,
@@ -73,6 +74,7 @@ public class CodeRunnerService {
         this.hasGpp = probe("g++", "--version");
         this.hasJavac = probe("javac", "-version") && probe("java", "-version");
         this.hasNode = probe("node", "--version");
+        this.hasGnuTime = Files.isExecutable(Path.of("/usr/bin/time"));
         this.pythonBin = probe("python3", "--version") ? "python3" : (probe("python", "--version") ? "python" : null);
     }
 
@@ -212,18 +214,34 @@ public class CodeRunnerService {
                 }
             }
 
-            ExecResult run = exec(runCmd, dir, stdin, timeoutMs);
+            List<String> finalRunCmd = runCmd;
+            if (hasGnuTime) {
+                finalRunCmd = new ArrayList<>();
+                finalRunCmd.add("/usr/bin/time");
+                finalRunCmd.add("-f");
+                finalRunCmd.add("\n__EG_MEM_KB__=%M");
+                finalRunCmd.addAll(runCmd);
+            }
+            ExecResult run = exec(finalRunCmd, dir, stdin, timeoutMs);
+            Integer peakMemKb = null;
+            String cleanStderr = run.stderr;
+            if (hasGnuTime && cleanStderr != null && cleanStderr.contains("__EG_MEM_KB__=")) {
+                int idx = cleanStderr.lastIndexOf("__EG_MEM_KB__=");
+                String numPart = cleanStderr.substring(idx + "__EG_MEM_KB__=".length()).trim().split("\\s+")[0];
+                try { peakMemKb = Integer.parseInt(numPart); } catch (NumberFormatException ignored) {}
+                cleanStderr = cleanStderr.substring(0, idx).trim();
+            }
             String elapsed = String.format(Locale.ROOT, "%.2f", run.elapsedSec);
             if (run.timedOut) {
                 return result("Time Limit Exceeded", false, stdin, expectedOutput, run.stdout,
-                        "Execution exceeded " + timeoutMs + " ms.", "", elapsed, null);
+                        "Execution exceeded " + timeoutMs + " ms.", "", elapsed, peakMemKb);
             }
             if (run.exitCode != 0) {
-                return result("Runtime Error", false, stdin, expectedOutput, run.stdout, run.stderr, "", elapsed, null);
+                return result("Runtime Error", false, stdin, expectedOutput, run.stdout, cleanStderr, "", elapsed, peakMemKb);
             }
             boolean passed = normalize(run.stdout).equals(normalize(expectedOutput));
             return result(passed ? "Accepted" : "Wrong Answer", passed, stdin, expectedOutput,
-                    run.stdout, run.stderr, "", elapsed, null);
+                    run.stdout, cleanStderr, "", elapsed, peakMemKb);
         } catch (IOException e) {
             throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to run code locally: " + e.getMessage());
         } finally {
