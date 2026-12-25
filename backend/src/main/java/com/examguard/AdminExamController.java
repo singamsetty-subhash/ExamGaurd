@@ -442,6 +442,27 @@ public class AdminExamController {
         return Map.of("attemptId", attemptId, "retakeGranted", true);
     }
 
+    @DeleteMapping("/{examId}/attempts/{attemptId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Transactional
+    void deleteAttempt(@PathVariable long examId, @PathVariable long attemptId) {
+        requireExam(examId);
+        Integer exists = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM exam_attempts WHERE id = ? AND exam_id = ?",
+                Integer.class, attemptId, examId);
+        if (exists == null || exists == 0)
+            throw new ApiException(HttpStatus.NOT_FOUND, "Attempt not found");
+
+        jdbc.update("DELETE FROM submission_results WHERE submission_id IN (SELECT id FROM submissions WHERE attempt_id = ?)", attemptId);
+        jdbc.update("DELETE FROM submissions WHERE attempt_id = ?", attemptId);
+        jdbc.update("DELETE FROM student_answers WHERE attempt_id = ?", attemptId);
+        jdbc.update("DELETE FROM violations WHERE attempt_id = ?", attemptId);
+        jdbc.update("DELETE FROM activity_logs WHERE attempt_id = ?", attemptId);
+        jdbc.update("DELETE FROM exam_sessions WHERE attempt_id = ?", attemptId);
+        jdbc.update("DELETE FROM exam_results WHERE attempt_id = ?", attemptId);
+        jdbc.update("DELETE FROM exam_attempts WHERE id = ? AND exam_id = ?", attemptId, examId);
+    }
+
     private boolean grantRetakeInternal(long examId, long attemptId, Long adminId, Instant now) {
         // Close any active attempt/session so uq_one_active allows a fresh attempt when the student restarts
         jdbc.update("""

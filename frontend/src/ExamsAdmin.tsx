@@ -613,6 +613,7 @@ export default function ExamsAdmin() {
   const [restartAllowAll, setRestartAllowAll] = useState(false);
   const [restartBusy, setRestartBusy] = useState(false);
   const [restartAttemptTarget, setRestartAttemptTarget] = useState<MonitorAttempt | null>(null);
+  const [removeAttemptTarget, setRemoveAttemptTarget] = useState<MonitorAttempt | null>(null);
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const notify = useCallback((kind: 'success' | 'error', text: string) => {
@@ -767,6 +768,22 @@ export default function ExamsAdmin() {
       await loadMonitor(selected.id);
       notify('success', `${restartAttemptTarget.fullName} can now restart the exam.`);
       setRestartAttemptTarget(null);
+    } catch (err) {
+      notify('error', message(err));
+    } finally {
+      setRestartBusy(false);
+    }
+  }
+
+  async function submitRemoveAttempt() {
+    if (!selected || !removeAttemptTarget) return;
+    setRestartBusy(true);
+    try {
+      await api.delete(`/admin/exams/${selected.id}/attempts/${removeAttemptTarget.attemptId}`);
+      await loadMonitor(selected.id);
+      await loadList();
+      notify('success', `Removed Attempt #${removeAttemptTarget.attemptNo} for ${removeAttemptTarget.fullName}.`);
+      setRemoveAttemptTarget(null);
     } catch (err) {
       notify('error', message(err));
     } finally {
@@ -1029,22 +1046,22 @@ export default function ExamsAdmin() {
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[700px] text-left">
+                  <table className="w-full min-w-[780px] text-left">
                     <thead>
                       <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        <th className="px-5 py-3">Student</th>
-                        <th className="px-5 py-3">Assigned set</th>
-                        <th className="px-5 py-3">Status</th>
-                        <th className="px-5 py-3">Submissions</th>
-                        <th className="px-5 py-3">Violations</th>
-                        <th className="px-5 py-3">Last heartbeat</th>
-                        <th className="px-5 py-3 text-right">Actions</th>
+                        <th className="px-4 py-3">Student</th>
+                        <th className="px-3 py-3">Set</th>
+                        <th className="px-3 py-3">Status</th>
+                        <th className="px-3 py-3">Subs</th>
+                        <th className="px-3 py-3">Flags</th>
+                        <th className="px-3 py-3">Last heartbeat</th>
+                        <th className="px-4 py-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-sm">
                       {monitor.attempts.map(a => (
                         <tr key={a.attemptId} className="hover:bg-slate-50/70">
-                          <td className="px-5 py-3.5">
+                          <td className="px-4 py-3.5">
                             <div className="flex items-center gap-2">
                               <p className="font-semibold text-slate-900">{a.fullName}</p>
                               {a.attemptNo > 1 && (
@@ -1057,12 +1074,12 @@ export default function ExamsAdmin() {
                               {a.rollNo} · {a.email}
                             </p>
                           </td>
-                          <td className="px-5 py-3.5">
-                            <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ring-1 ring-inset ${SET_STYLES[a.assignedSet].pill}`}>
+                          <td className="px-3 py-3.5">
+                            <span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-bold ring-1 ring-inset ${SET_STYLES[a.assignedSet].pill}`}>
                               Set {a.assignedSet}
                             </span>
                           </td>
-                          <td className="px-5 py-3.5 text-xs font-semibold">
+                          <td className="px-3 py-3.5 text-xs font-semibold">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span
                                 className={`inline-flex rounded-full px-2.5 py-0.5 ring-1 ring-inset ${
@@ -1082,15 +1099,15 @@ export default function ExamsAdmin() {
                               )}
                             </div>
                           </td>
-                          <td className="px-5 py-3.5 text-slate-700">{a.submissionCount}</td>
-                          <td className="px-5 py-3.5">
+                          <td className="px-3 py-3.5 text-slate-700">{a.submissionCount}</td>
+                          <td className="px-3 py-3.5">
                             <span className={`font-semibold ${a.violationCount > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
                               {a.violationCount}
                             </span>
                           </td>
-                          <td className="px-5 py-3.5 text-xs text-slate-500">{fmtDate(a.lastHeartbeatAt)}</td>
-                          <td className="px-5 py-3.5 text-right">
-                            <div className="inline-flex items-center gap-1.5">
+                          <td className="px-3 py-3.5 whitespace-nowrap text-xs text-slate-500">{fmtDate(a.lastHeartbeatAt)}</td>
+                          <td className="px-4 py-3.5 text-right">
+                            <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                               {!a.retakeGranted && (
                                 <button
                                   type="button"
@@ -1107,6 +1124,15 @@ export default function ExamsAdmin() {
                                 className="cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                               >
                                 View details
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRemoveAttemptTarget(a)}
+                                title={`Remove attempt #${a.attemptNo}`}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                              >
+                                <IconTrash className="h-3 w-3" />
+                                Remove
                               </button>
                             </div>
                           </td>
@@ -1288,6 +1314,28 @@ export default function ExamsAdmin() {
               <button type="button" disabled={restartBusy} onClick={submitRestartAttempt} className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60">
                 {restartBusy && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />}
                 Allow restart
+              </button>
+            </div>
+          </Modal>
+        )}
+
+        {removeAttemptTarget && (
+          <Modal
+            title={`Remove Attempt #${removeAttemptTarget.attemptNo}?`}
+            subtitle={`${removeAttemptTarget.fullName} · ${removeAttemptTarget.rollNo}`}
+            onClose={() => !restartBusy && setRemoveAttemptTarget(null)}
+          >
+            <p className="text-sm leading-relaxed text-slate-600">
+              This will permanently delete <strong>Attempt #{removeAttemptTarget.attemptNo}</strong> for{' '}
+              <strong>{removeAttemptTarget.fullName}</strong> along with its submissions, drafts, sessions, and violation logs.
+            </p>
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button type="button" disabled={restartBusy} onClick={() => setRemoveAttemptTarget(null)} className="cursor-pointer rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                Cancel
+              </button>
+              <button type="button" disabled={restartBusy} onClick={submitRemoveAttempt} className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60">
+                {restartBusy && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />}
+                Remove attempt
               </button>
             </div>
           </Modal>
