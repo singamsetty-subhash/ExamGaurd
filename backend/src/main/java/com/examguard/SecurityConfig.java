@@ -36,15 +36,15 @@ public class SecurityConfig {
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .toList();
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         if (!list.isEmpty()) {
             cfg.setAllowedOrigins(list);
             cfg.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
             cfg.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
             cfg.setAllowCredentials(true);
             cfg.setMaxAge(3600L);
+            source.registerCorsConfiguration("/api/**", cfg);
         }
-        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/api/**", cfg);
         return source;
     }
 
