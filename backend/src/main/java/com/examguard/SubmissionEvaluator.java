@@ -169,9 +169,8 @@ public class SubmissionEvaluator {
                 """, BigDecimal.class, attemptId);
         jdbc.update("""
                 INSERT INTO exam_results (attempt_id, auto_score, adjustment, evaluated_at)
-                VALUES (?, ?, 0, NOW())
-                ON CONFLICT (attempt_id)
-                DO UPDATE SET auto_score = EXCLUDED.auto_score, evaluated_at = NOW()
+                VALUES (?, ?, 0, NOW(3))
+                ON DUPLICATE KEY UPDATE auto_score = VALUES(auto_score), evaluated_at = NOW(3)
                 """, attemptId, autoScore == null ? BigDecimal.ZERO : autoScore);
     }
 

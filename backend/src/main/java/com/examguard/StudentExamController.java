@@ -9,6 +9,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.security.SecureRandom;
 import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -197,8 +198,8 @@ public class StudentExamController {
             PreparedStatement ps = con.prepareStatement("""
                     INSERT INTO exam_attempts (exam_id, student_id, attempt_no, status, assigned_set,
                                                question_order, started_at, deadline_at)
-                    VALUES (?,?,?,'IN_PROGRESS',?,?::jsonb,?,?)
-                    """, new String[]{"id"});
+                    VALUES (?,?,?,'IN_PROGRESS',?,?,?,?)
+                    """, Statement.RETURN_GENERATED_KEYS);
             ps.setLong(1, id);
             ps.setLong(2, studentId);
             ps.setInt(3, attemptNo);
@@ -335,9 +336,8 @@ public class StudentExamController {
 
         jdbc.update("""
                 INSERT INTO student_answers (attempt_id, question_id, language, source_code, saved_at)
-                VALUES (?,?,?,?,NOW())
-                ON CONFLICT (attempt_id, question_id, language)
-                DO UPDATE SET source_code = EXCLUDED.source_code, saved_at = NOW()
+                VALUES (?,?,?,?,NOW(3))
+                ON DUPLICATE KEY UPDATE source_code = VALUES(source_code), saved_at = NOW(3)
                 """, attemptId, r.questionId(), lang, r.sourceCode());
         return Map.of("savedAt", now);
     }
@@ -383,7 +383,7 @@ public class StudentExamController {
         logDetails.put("memoryKb", res.get("memoryKb"));
         jdbc.update("""
                 INSERT INTO activity_logs (actor_id, attempt_id, action, details, created_at)
-                VALUES (?, ?, 'TEST_RUN', ?::jsonb, NOW())
+                VALUES (?, ?, 'TEST_RUN', ?, NOW(3))
                 """, studentId, attemptId, toJson(logDetails));
         return res;
     }
@@ -426,7 +426,7 @@ public class StudentExamController {
                     INSERT INTO submissions (attempt_id, question_id, language, source_code,
                                              status, idempotency_key, submitted_at)
                     VALUES (?,?,?,?,'QUEUED',?,?)
-                    """, new String[]{"id"});
+                    """, Statement.RETURN_GENERATED_KEYS);
             ps.setLong(1, attemptId);
             ps.setLong(2, r.questionId());
             ps.setString(3, lang);
@@ -439,9 +439,8 @@ public class StudentExamController {
         // Mirror latest submitted code into draft
         jdbc.update("""
                 INSERT INTO student_answers (attempt_id, question_id, language, source_code, saved_at)
-                VALUES (?,?,?,?,NOW())
-                ON CONFLICT (attempt_id, question_id, language)
-                DO UPDATE SET source_code = EXCLUDED.source_code, saved_at = NOW()
+                VALUES (?,?,?,?,NOW(3))
+                ON DUPLICATE KEY UPDATE source_code = VALUES(source_code), saved_at = NOW(3)
                 """, attemptId, r.questionId(), lang, r.sourceCode());
 
         long subId = Objects.requireNonNull(keys.getKey()).longValue();
@@ -536,7 +535,7 @@ public class StudentExamController {
                         : null;
                 jdbc.update("""
                     INSERT INTO violations (attempt_id, session_id, type, details, caused_termination, termination_reason, created_at)
-                    VALUES (?,?,?,?::jsonb,?,?,?)
+                    VALUES (?,?,?,?,?,?,?)
                         """, attemptId, sid, type, r.details() == null ? null : toJson(r.details()),
                         terminatedNow, reason, Timestamp.from(now));
             }
@@ -653,7 +652,7 @@ public class StudentExamController {
         if (ua != null && ua.length() > 400) ua = ua.substring(0, 400);
         jdbc.update("""
                 INSERT INTO exam_sessions (id, attempt_id, ip_address, user_agent, created_at, last_heartbeat_at)
-                VALUES (?,?,?,?,NOW(),NOW())
+                VALUES (?,?,?,?,NOW(3),NOW(3))
                 """, id, attemptId, req.getRemoteAddr(), ua);
         return id;
     }

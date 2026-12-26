@@ -1,18 +1,19 @@
 services:
-  postgres:
-    image: postgres:16-alpine
+  mysql:
+    image: mysql:8.0
     restart: unless-stopped
     environment:
-      POSTGRES_DB: examguard
-      POSTGRES_USER: examguard
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?set in .env}
+      MYSQL_DATABASE: examguard
+      MYSQL_USER: examguard
+      MYSQL_PASSWORD: ${DB_PASSWORD:?set in .env}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set in .env}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - dbdata:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
       interval: 5s
       timeout: 5s
-      retries: 20
+      retries: 30
 
   backend:
     build:
@@ -20,15 +21,14 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:
-      postgres:
+      mysql:
         condition: service_healthy
     environment:
-      DB_HOST: postgres
-      DB_PORT: "5432"
+      DB_HOST: mysql
+      DB_PORT: "3306"
       DB_NAME: examguard
       DB_USER: examguard
       DB_PASSWORD: ${DB_PASSWORD:?set in .env}
-      DB_SSLMODE: disable
       JWT_SECRET: ${JWT_SECRET:?set in .env}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
@@ -49,4 +49,4 @@ services:
       - "127.0.0.1:${FRONTEND_PORT:-5173}:80"
 
 volumes:
-  pgdata:
+  dbdata:
