@@ -999,9 +999,6 @@ export function ExamWorkspace() {
                       {currentQuestion.maxMarks} marks
                     </span>
                     <span className="rounded-md bg-white/5 px-2 py-0.5 text-slate-300">
-                      Time: {currentQuestion.timeLimitMs} ms
-                    </span>
-                    <span className="rounded-md bg-white/5 px-2 py-0.5 text-slate-300">
                       Memory: {Math.round(currentQuestion.memoryLimitKb / 1024)} MB
                     </span>
                   </div>

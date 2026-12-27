@@ -60,12 +60,14 @@ public class CodeRunnerService {
     private final boolean hasJavac;
     private final boolean hasNode;
     private final boolean hasGnuTime;
+    private final Semaphore runnerSlots;
 
     CodeRunnerService(
             ObjectMapper mapper,
             @Value("${app.judge0-url:}") String baseUrl,
             @Value("${app.judge0-api-key:}") String apiKey,
-            @Value("${app.judge0-api-host:}") String apiHost) {
+            @Value("${app.judge0-api-host:}") String apiHost,
+            @Value("${app.runner-max-concurrent:6}") int maxConcurrent) {
         this.mapper = mapper;
         this.baseUrl = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
         this.apiKey = apiKey == null ? "" : apiKey.trim();
@@ -76,6 +78,7 @@ public class CodeRunnerService {
         this.hasNode = probe("node", "--version");
         this.hasGnuTime = Files.isExecutable(Path.of("/usr/bin/time"));
         this.pythonBin = probe("python3", "--version") ? "python3" : (probe("python", "--version") ? "python" : null);
+        this.runnerSlots = new Semaphore(Math.max(1, maxConcurrent), true);
     }
 
     public boolean isConfigured() {
@@ -89,7 +92,20 @@ public class CodeRunnerService {
             return runJudge0(language, sourceCode, stdin, expectedOutput, timeLimitMs, memoryLimitKb);
         }
         if (hasLocalCompiler(language)) {
-            return runLocal(language, sourceCode, stdin, expectedOutput, timeLimitMs);
+            boolean acquired = false;
+            try {
+                acquired = runnerSlots.tryAcquire(30, TimeUnit.SECONDS);
+                if (!acquired) {
+                    throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
+                            "Compiler queue is busy right now. Please retry in a few seconds.");
+                }
+                return runLocal(language, sourceCode, stdin, expectedOutput, timeLimitMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "Execution interrupted. Please retry.");
+            } finally {
+                if (acquired) runnerSlots.release();
+            }
         }
         return runWandbox(language, sourceCode, stdin, expectedOutput);
     }

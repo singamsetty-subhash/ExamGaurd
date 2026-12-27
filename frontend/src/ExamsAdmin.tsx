@@ -432,7 +432,6 @@ function QuestionFormModal({
   const [sampleInput, setSampleInput] = useState(initial?.sampleInput ?? '');
   const [sampleOutput, setSampleOutput] = useState(initial?.sampleOutput ?? '');
   const [maxMarks, setMaxMarks] = useState(initial?.maxMarks ?? 10);
-  const [timeLimitMs, setTimeLimitMs] = useState(initial?.timeLimitMs ?? 2000);
   const [memoryLimitKb, setMemoryLimitKb] = useState(initial?.memoryLimitKb ?? 262144);
   const [testCases, setTestCases] = useState<TestCase[]>(
     initial?.testCases ?? [{ inputData: '', expectedOutput: '', hidden: true, weight: 1 }],
@@ -461,7 +460,6 @@ function QuestionFormModal({
         sampleInput,
         sampleOutput,
         maxMarks: Number(maxMarks),
-        timeLimitMs: Number(timeLimitMs),
         memoryLimitKb: Number(memoryLimitKb),
         testCases: cleanedCases.map(t => ({
           inputData: t.inputData,
@@ -545,14 +543,10 @@ function QuestionFormModal({
           </label>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2">
           <label className="block space-y-1.5">
             <span className="text-xs font-semibold text-slate-700">Max marks</span>
             <input required type="number" step="0.5" min="0.5" value={maxMarks} onChange={e => setMaxMarks(Number(e.target.value))} className={inputCls} />
-          </label>
-          <label className="block space-y-1.5">
-            <span className="text-xs font-semibold text-slate-700">Time limit (ms)</span>
-            <input required type="number" min={100} max={30000} value={timeLimitMs} onChange={e => setTimeLimitMs(Number(e.target.value))} className={inputCls} />
           </label>
           <label className="block space-y-1.5">
             <span className="text-xs font-semibold text-slate-700">Memory limit (KB)</span>
@@ -653,7 +647,12 @@ export default function ExamsAdmin() {
   const [selected, setSelected] = useState<ExamDetail | null>(null);
   const [subView, setSubView] = useState<'questions' | 'monitor'>('questions');
   const [activeSet, setActiveSet] = useState<QSet>('A');
-  const [monitor, setMonitor] = useState<{ attempts: MonitorAttempt[]; setDistribution: Record<QSet, number> } | null>(null);
+  const [monitor, setMonitor] = useState<{
+    attempts: MonitorAttempt[];
+    setDistribution: Record<QSet, number>;
+    activeDevices?: number;
+    maxDevices?: number;
+  } | null>(null);
   const [attemptModal, setAttemptModal] = useState<AttemptDetail | null>(null);
 
   const [examModal, setExamModal] = useState<{ open: boolean; initial?: ExamSummary | ExamDetail }>({ open: false });
@@ -757,7 +756,6 @@ export default function ExamsAdmin() {
         sampleInput: q.sampleInput,
         sampleOutput: q.sampleOutput,
         maxMarks: q.maxMarks,
-        timeLimitMs: q.timeLimitMs,
         memoryLimitKb: q.memoryLimitKb,
         testCases: q.testCases.map(t => ({
           inputData: t.inputData,
@@ -1044,7 +1042,7 @@ export default function ExamsAdmin() {
                         </div>
                         <p className="line-clamp-2 text-sm text-slate-600">{q.problemStatement}</p>
                         <p className="text-xs text-slate-400">
-                          Time limit: {q.timeLimitMs} ms · Memory: {Math.round(q.memoryLimitKb / 1024)} MB
+                          Memory limit: {Math.round(q.memoryLimitKb / 1024)} MB
                         </p>
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -1094,6 +1092,19 @@ export default function ExamsAdmin() {
                     Set {s}: {monitor?.setDistribution[s] ?? 0} students
                   </span>
                 ))}
+                {monitor?.maxDevices != null && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset ${
+                      (monitor.activeDevices ?? 0) >= monitor.maxDevices
+                        ? 'bg-rose-50 text-rose-700 ring-rose-200'
+                        : (monitor.activeDevices ?? 0) >= Math.floor(monitor.maxDevices * 0.85)
+                          ? 'bg-amber-50 text-amber-700 ring-amber-200'
+                          : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                    }`}
+                  >
+                    Active devices: {monitor.activeDevices ?? 0} / {monitor.maxDevices}
+                  </span>
+                )}
               </div>
               <button
                 type="button"

@@ -291,7 +291,7 @@ export function Login({ onSession }: Props) {
 }
 
 export function Register() {
-  const [done, setDone] = useState(false);
+  const [doneStatus, setDoneStatus] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [password, setPassword] = useState('');
@@ -302,8 +302,8 @@ export function Register() {
     setError('');
     try {
       const payload = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
-      await api.post('/auth/register', payload);
-      setDone(true);
+      const res = await api.post<{ status: string }>('/auth/register', payload);
+      setDoneStatus(res.data.status);
     } catch (err) {
       setError(message(err));
     } finally {
@@ -311,11 +311,12 @@ export function Register() {
     }
   }
 
-  if (done) {
+  if (doneStatus) {
+    const approved = doneStatus === 'APPROVED';
     return (
       <AuthShell
-        title="Registration submitted"
-        subtitle="Your profile is queued for administrator review."
+        title={approved ? 'Account ready!' : 'Registration submitted'}
+        subtitle={approved ? 'Your student account is automatically approved.' : 'Your profile is queued for administrator review.'}
         footer={
           <Link className="font-semibold text-indigo-600 hover:text-indigo-700 hover:underline" to="/login">
             Return to sign in
@@ -327,13 +328,15 @@ export function Register() {
             <IconCheckCircle className="h-7 w-7" />
           </div>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Thanks for registering. You will be able to sign in as soon as an administrator approves your student account.
+            {approved
+              ? 'Your account has been approved automatically. You can sign in right now and enter your exam.'
+              : 'Thanks for registering. You will be able to sign in as soon as an administrator approves your student account.'}
           </p>
           <Link
             to="/login"
             className="inline-flex w-full items-center justify-center rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
           >
-            Back to sign in
+            {approved ? 'Go to sign in' : 'Back to sign in'}
           </Link>
         </div>
       </AuthShell>

@@ -11,6 +11,7 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -66,11 +67,15 @@ public class AdminExamController {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final SubmissionEvaluator evaluator;
+    private final int maxConcurrentDevices;
 
-    AdminExamController(JdbcTemplate jdbc, ObjectMapper mapper, SubmissionEvaluator evaluator) {
+    AdminExamController(
+            JdbcTemplate jdbc, ObjectMapper mapper, SubmissionEvaluator evaluator,
+            @Value("${app.max-concurrent-devices:150}") int maxConcurrentDevices) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.evaluator = evaluator;
+        this.maxConcurrentDevices = Math.max(1, maxConcurrentDevices);
     }
 
     @GetMapping
@@ -306,7 +311,7 @@ public class AdminExamController {
             ps.setString(8, q.sampleInput());
             ps.setString(9, q.sampleOutput());
             ps.setBigDecimal(10, q.maxMarks());
-            ps.setInt(11, q.timeLimitMs() == null ? 2000 : q.timeLimitMs());
+            ps.setInt(11, q.timeLimitMs() == null ? 5000 : q.timeLimitMs());
             ps.setInt(12, q.memoryLimitKb() == null ? 262144 : q.memoryLimitKb());
             ps.setInt(13, pos);
             return ps;
@@ -331,7 +336,7 @@ public class AdminExamController {
                 """,
                 set, q.title().trim(), q.problemStatement().trim(), q.inputFormat().trim(),
                 q.outputFormat().trim(), q.constraintsText().trim(), q.sampleInput(), q.sampleOutput(),
-                q.maxMarks(), q.timeLimitMs() == null ? 2000 : q.timeLimitMs(),
+                q.maxMarks(), q.timeLimitMs() == null ? 5000 : q.timeLimitMs(),
                 q.memoryLimitKb() == null ? 262144 : q.memoryLimitKb(), q.position(), qId, examId);
         if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "Question not found");
         if (q.testCases() != null) replaceTestCases(qId, q.testCases());
@@ -388,7 +393,20 @@ public class AdminExamController {
             m.put("retakeGranted", ((Number) r.get("retake_granted")).intValue() > 0);
             items.add(m);
         }
-        return Map.of("attempts", items, "setDistribution", setDistribution);
+        Integer activeDevices = jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT es.attempt_id)
+                FROM exam_sessions es
+                JOIN exam_attempts ea ON ea.id = es.attempt_id
+                WHERE ea.status = 'IN_PROGRESS'
+                  AND es.closed_at IS NULL
+                  AND es.last_heartbeat_at >= ?
+                """, Integer.class, Timestamp.from(Instant.now().minus(java.time.Duration.ofSeconds(45))));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("attempts", items);
+        out.put("setDistribution", setDistribution);
+        out.put("activeDevices", activeDevices == null ? 0 : activeDevices);
+        out.put("maxDevices", maxConcurrentDevices);
+        return out;
     }
 
     @PostMapping("/{id}/restart")

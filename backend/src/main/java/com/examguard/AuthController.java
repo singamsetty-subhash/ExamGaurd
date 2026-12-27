@@ -31,11 +31,15 @@ public class AuthController {
     private final PasswordEncoder encoder;
     private final JwtService jwt;
     private final boolean secure;
+    private final boolean autoApprove;
 
     AuthController(UserRepository users, StudentProfileRepository profiles, RefreshTokenRepository tokens,
-                   PasswordEncoder encoder, JwtService jwt, @Value("${app.cookie-secure}") boolean secure) {
+                   PasswordEncoder encoder, JwtService jwt,
+                   @Value("${app.cookie-secure}") boolean secure,
+                   @Value("${app.auto-approve-students:true}") boolean autoApprove) {
         this.users = users; this.profiles = profiles; this.tokens = tokens;
         this.encoder = encoder; this.jwt = jwt; this.secure = secure;
+        this.autoApprove = autoApprove;
     }
 
     @PostMapping("/register")
@@ -50,6 +54,7 @@ public class AuthController {
         u.fullName = r.fullName().trim();
         u.email = email;
         u.passwordHash = encoder.encode(r.password());
+        if (autoApprove) u.status = User.Status.APPROVED;
         users.save(u);
         StudentProfile p = new StudentProfile();
         p.userId = u.id;

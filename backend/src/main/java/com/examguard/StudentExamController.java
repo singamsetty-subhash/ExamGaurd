@@ -14,6 +14,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -42,12 +43,17 @@ public class StudentExamController {
     private final ObjectMapper mapper;
     private final CodeRunnerService runner;
     private final SubmissionEvaluator evaluator;
+    private final int maxConcurrentDevices;
 
-    StudentExamController(JdbcTemplate jdbc, ObjectMapper mapper, CodeRunnerService runner, SubmissionEvaluator evaluator) {
+    StudentExamController(
+            JdbcTemplate jdbc, ObjectMapper mapper, CodeRunnerService runner,
+            SubmissionEvaluator evaluator,
+            @Value("${app.max-concurrent-devices:150}") int maxConcurrentDevices) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.runner = runner;
         this.evaluator = evaluator;
+        this.maxConcurrentDevices = Math.max(1, maxConcurrentDevices);
     }
 
     @GetMapping("/exams")
@@ -167,6 +173,21 @@ public class StudentExamController {
             throw new ApiException(HttpStatus.CONFLICT, "This examination has not started yet");
         if (!now.isBefore(endsAt))
             throw new ApiException(HttpStatus.CONFLICT, "This examination window has ended");
+
+        Integer activeDevices = jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT es.attempt_id)
+                FROM exam_sessions es
+                JOIN exam_attempts ea ON ea.id = es.attempt_id
+                WHERE ea.status = 'IN_PROGRESS'
+                  AND es.closed_at IS NULL
+                  AND es.last_heartbeat_at >= ?
+                """, Integer.class, Timestamp.from(now.minus(Duration.ofSeconds(45))));
+        if (activeDevices != null && activeDevices >= maxConcurrentDevices) {
+            throw new ApiException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Exam capacity reached (" + maxConcurrentDevices + " active devices online). Please wait a moment and try again."
+            );
+        }
 
         List<String> availableSets = jdbc.queryForList("""
                 SELECT DISTINCT question_set FROM questions
