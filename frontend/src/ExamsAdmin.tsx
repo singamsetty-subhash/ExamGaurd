@@ -123,6 +123,7 @@ type AttemptDetail = {
     maxMemoryKb: number | null;
     timeComplexity: string;
     spaceComplexity: string;
+    isFinal?: boolean;
     testCaseResults: {
       testCaseId: number;
       hidden: boolean;
@@ -1345,6 +1346,11 @@ export default function ExamsAdmin() {
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-xs">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-slate-900">{s.questionTitle}</span>
+                            {s.isFinal && (
+                              <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                                Final
+                              </span>
+                            )}
                             <span className="rounded-md bg-slate-200/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
                               {s.language}
                             </span>

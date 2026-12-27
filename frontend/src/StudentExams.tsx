@@ -983,7 +983,7 @@ export function ExamWorkspace() {
                 leftTab === 'submissions' ? 'border-indigo-400 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
             >
-              Submissions ({qSubmissions.length}/{ws.maxSubmissions})
+              Submissions ({qSubmissions.length})
             </button>
           </div>
 
@@ -1212,60 +1212,59 @@ export function ExamWorkspace() {
               runResult.codeKey === codeKey &&
               runResult.sourceCode === currentCode
             );
+            const hasSub = qSubmissions.length > 0;
             return (
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-white/10 bg-slate-900/90 px-4 py-3">
                 <p className="text-xs text-slate-400">
-                  Submissions left: <span className="font-semibold text-white">{Math.max(0, ws.maxSubmissions - qSubmissions.length)}</span>
-                  {qSubmissions.length < ws.maxSubmissions && !samplePassed && (
-                    <span className="hidden text-amber-300/90 sm:inline"> · Pass sample test case to enable Submit</span>
-                  )}
+                  {hasSub ? (
+                    <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
+                      <IconCheckCircle className="h-3.5 w-3.5" />
+                      Saved ({qSubmissions.length})
+                    </span>
+                  ) : null}
+                  {hasSub ? ' · ' : ''}
+                  {samplePassed
+                    ? hasSub
+                      ? 'Ready to update your final answer'
+                      : 'Sample passed — ready to submit'
+                    : 'Pass sample test case to enable Submit (final submitted answer counts)'}
                 </p>
-                <div className="flex items-center gap-2">
-                  {qSubmissions.length >= ws.maxSubmissions ? (
-                    <>
-                      <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-300 ring-1 ring-inset ring-emerald-400/30">
-                        <IconCheckCircle className="h-3.5 w-3.5" />
-                        Submitted
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmFinish(true)}
-                        className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
-                      >
-                        <IconSend className="h-3.5 w-3.5" />
-                        Submit exam
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        disabled={running || !currentQuestion || !currentCode.trim()}
-                        onClick={runTestCase}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-indigo-400/30 bg-indigo-500/15 px-3.5 py-2 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {running ? (
-                          <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-200/30 border-t-indigo-200" />
-                        ) : (
-                          <IconPlay className="h-3.5 w-3.5" />
-                        )}
-                        Run test case
-                      </button>
-                      <button
-                        type="button"
-                        disabled={submitting || !currentQuestion || !samplePassed}
-                        title={samplePassed ? 'Submit your solution' : 'Run and pass the sample test case first'}
-                        onClick={submitSolution}
-                        className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
-                      >
-                        {submitting ? (
-                          <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
-                        ) : (
-                          <IconSend className="h-3.5 w-3.5" />
-                        )}
-                        Submit solution
-                      </button>
-                    </>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={running || !currentQuestion || !currentCode.trim()}
+                    onClick={runTestCase}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-indigo-400/30 bg-indigo-500/15 px-3.5 py-2 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {running ? (
+                      <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-200/30 border-t-indigo-200" />
+                    ) : (
+                      <IconPlay className="h-3.5 w-3.5" />
+                    )}
+                    Run test case
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting || !currentQuestion || !samplePassed}
+                    title={samplePassed ? (hasSub ? 'Update your final answer' : 'Submit your solution') : 'Run and pass the sample test case first'}
+                    onClick={submitSolution}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {submitting ? (
+                      <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                    ) : (
+                      <IconSend className="h-3.5 w-3.5" />
+                    )}
+                    {hasSub ? 'Update answer' : 'Submit solution'}
+                  </button>
+                  {ws.submissions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmFinish(true)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
+                    >
+                      Submit exam
+                    </button>
                   )}
                 </div>
               </div>

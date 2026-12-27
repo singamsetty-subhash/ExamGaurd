@@ -575,12 +575,14 @@ public class AdminExamController {
         long totalTimeMs = 0;
         int timeSamples = 0;
         Instant lastSubmittedAt = null;
-        Map<Long, BigDecimal> bestScoreByQ = new HashMap<>();
+        Map<Long, BigDecimal> finalScoreByQ = new HashMap<>();
+        Set<Long> seenQuestions = new HashSet<>();
 
         List<Map<String, Object>> subOut = new ArrayList<>();
         for (var s : subs) {
             long sid = ((Number) s.get("id")).longValue();
             long qid = ((Number) s.get("question_id")).longValue();
+            boolean isFinal = seenQuestions.add(qid); // subs are ordered DESC by id
             String lang = String.valueOf(s.get("language"));
             String code = String.valueOf(s.get("source_code"));
             Instant submittedAt = toInstant(s.get("submitted_at"));
@@ -591,8 +593,8 @@ public class AdminExamController {
                     ? Math.max(0L, java.time.Duration.between(startedAt, submittedAt).getSeconds()) : null;
 
             BigDecimal score = s.get("score") instanceof BigDecimal bd ? bd : null;
-            if (score != null) {
-                bestScoreByQ.merge(qid, score, (oldV, newV) -> oldV.compareTo(newV) >= 0 ? oldV : newV);
+            if (isFinal && score != null) {
+                finalScoreByQ.put(qid, score);
             }
 
             List<Map<String, Object>> tcrRows = jdbc.queryForList("""
@@ -660,11 +662,12 @@ public class AdminExamController {
             m.put("maxMemoryKb", subMaxMemKb);
             m.put("timeComplexity", est.timeComplexity());
             m.put("spaceComplexity", est.spaceComplexity());
+            m.put("isFinal", isFinal);
             m.put("testCaseResults", tcrOut);
             subOut.add(m);
         }
 
-        BigDecimal autoScore = bestScoreByQ.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal autoScore = finalScoreByQ.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
         Instant finishRef = endedAt != null ? endedAt : lastSubmittedAt;
         Long timeTakenTotalSec = (startedAt != null && finishRef != null)
                 ? Math.max(0L, java.time.Duration.between(startedAt, finishRef).getSeconds()) : null;

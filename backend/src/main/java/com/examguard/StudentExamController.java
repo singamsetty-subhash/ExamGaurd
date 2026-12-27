@@ -418,7 +418,6 @@ public class StudentExamController {
         Map<String, Object> a = requireActiveAttempt(attemptId, studentId, now);
         long examId = ((Number) a.get("exam_id")).longValue();
         String assignedSet = (String) a.get("assigned_set");
-        int maxSubs = ((Number) a.get("max_submissions")).intValue();
         String lang = r.language().trim().toUpperCase(Locale.ROOT);
         requireAllowedLanguage(examId, lang);
         requireQuestionInSet(examId, assignedSet, r.questionId());
@@ -435,12 +434,7 @@ public class StudentExamController {
                     "submittedAt", AdminExamController.toInstant(s.get("submitted_at")), "duplicate", true);
         }
 
-        Integer used = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM submissions WHERE attempt_id = ? AND question_id = ?",
-                Integer.class, attemptId, r.questionId());
-        if (used != null && used >= maxSubs)
-            throw new ApiException(HttpStatus.CONFLICT, "Maximum submissions reached for this question");
-
+        // Students may edit and re-submit while IN_PROGRESS; the final (latest) submission per question counts.
         var keys = new GeneratedKeyHolder();
         jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement("""

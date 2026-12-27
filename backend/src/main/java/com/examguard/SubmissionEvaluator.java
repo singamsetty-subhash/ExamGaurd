@@ -159,13 +159,14 @@ public class SubmissionEvaluator {
 
     public void recalculateExamResult(long attemptId) {
         BigDecimal autoScore = jdbc.queryForObject("""
-                SELECT COALESCE(SUM(best_score), 0)
-                FROM (
-                    SELECT question_id, MAX(COALESCE(score, 0)) AS best_score
+                SELECT COALESCE(SUM(COALESCE(s.score, 0)), 0)
+                FROM submissions s
+                WHERE s.id IN (
+                    SELECT MAX(id)
                     FROM submissions
                     WHERE attempt_id = ?
                     GROUP BY question_id
-                ) t
+                )
                 """, BigDecimal.class, attemptId);
         jdbc.update("""
                 INSERT INTO exam_results (attempt_id, auto_score, adjustment, evaluated_at)
