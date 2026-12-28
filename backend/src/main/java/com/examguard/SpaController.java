@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 public class SpaController {
     private static final ClassPathResource INDEX = new ClassPathResource("static/index.html");
 
-    @GetMapping(value = { "/", "/login", "/register", "/exams", "/students", "/exam/{attemptId:\\d+}" },
+    @GetMapping(value = { "/", "/login", "/register", "/exams", "/students", "/results", "/exam/{attemptId:\\d+}" },
             produces = MediaType.TEXT_HTML_VALUE)
     ResponseEntity<ClassPathResource> index() {
         if (!INDEX.exists()) {

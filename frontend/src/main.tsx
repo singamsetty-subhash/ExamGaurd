@@ -4,7 +4,8 @@ import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-do
 import { api, refresh, Session, setToken } from './api';
 import { ChangePassword, Login, Register } from './Auth';
 import ExamsAdmin from './ExamsAdmin';
-import { BrandLogo, IconClipboard, IconLayers, IconLogOut, IconUsers } from './Icons';
+import { BrandLogo, IconAward, IconClipboard, IconLayers, IconLogOut, IconUsers } from './Icons';
+import ResultsAdmin from './ResultsAdmin';
 import { ExamWorkspace, StudentExamsList } from './StudentExams';
 import Students from './Students';
 import './index.css';
@@ -39,6 +40,10 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
               <NavLink to="/exams" className={navItemClass}>
                 <IconLayers className="h-4.5 w-4.5" />
                 Exams & sets
+              </NavLink>
+              <NavLink to="/results" className={navItemClass}>
+                <IconAward className="h-4.5 w-4.5" />
+                Results
               </NavLink>
             </>
           ) : (
@@ -84,6 +89,9 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
                 <NavLink to="/exams" className={({ isActive }) => `rounded-md px-2.5 py-1 ${isActive ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'}`}>
                   Exams
                 </NavLink>
+                <NavLink to="/results" className={({ isActive }) => `rounded-md px-2.5 py-1 ${isActive ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'}`}>
+                  Results
+                </NavLink>
               </div>
             )}
             <button
@@ -102,6 +110,7 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
               <>
                 <Route path="/students" element={<Students />} />
                 <Route path="/exams" element={<ExamsAdmin />} />
+                <Route path="/results" element={<ResultsAdmin />} />
                 <Route path="*" element={<Navigate to="/exams" replace />} />
               </>
             ) : (

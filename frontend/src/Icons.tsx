@@ -284,3 +284,18 @@ export const IconTerminal = ({ className }: IconProps) => (
   </svg>
 );
 
+export const IconAward = ({ className }: IconProps) => (
+  <svg {...svg(className)}>
+    <circle cx="12" cy="8" r="6" />
+    <path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11" />
+  </svg>
+);
+
+export const IconDownload = ({ className }: IconProps) => (
+  <svg {...svg(className)}>
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <polyline points="7 10 12 15 17 10" />
+    <line x1="12" y1="15" x2="12" y2="3" />
+  </svg>
+);
+

@@ -42,6 +42,7 @@ public class AdminExamController {
 
     record StatusReq(@NotBlank String status) {}
     record RestartExamReq(@Min(5) @Max(10080) Integer openMinutes, Boolean allowAllRetake) {}
+    record AdjustScoreReq(@NotNull BigDecimal adjustment, String reason) {}
 
     record TestCaseReq(
             @NotNull String inputData,
@@ -503,6 +504,234 @@ public class AdminExamController {
                 VALUES (?, ?, 'RETAKE_GRANTED', ?, ?)
                 """, adminId, attemptId, "{\"reason\":\"Admin restarted exam attempt\"}", Timestamp.from(now));
         return true;
+    }
+
+    @GetMapping("/{id}/results")
+    Map<String, Object> examResults(@PathVariable long id) {
+        requireExam(id);
+
+        // Latest attempt per student for this exam
+        List<Map<String, Object>> attempts = jdbc.queryForList("""
+                SELECT a.id, a.student_id, a.attempt_no, a.status, a.assigned_set,
+                       a.started_at, a.ended_at,
+                       u.full_name, u.email,
+                       sp.student_id AS roll_no, sp.department, sp.institution,
+                       COALESCE(er.auto_score, 0) AS auto_score,
+                       COALESCE(er.adjustment, 0) AS adjustment,
+                       (SELECT COUNT(*) FROM violations v WHERE v.attempt_id = a.id) AS violation_count
+                FROM exam_attempts a
+                JOIN users u ON u.id = a.student_id
+                LEFT JOIN student_profiles sp ON sp.user_id = u.id
+                LEFT JOIN exam_results er ON er.attempt_id = a.id
+                WHERE a.exam_id = ?
+                  AND a.id = (
+                      SELECT MAX(a2.id) FROM exam_attempts a2
+                      WHERE a2.exam_id = a.exam_id AND a2.student_id = a.student_id
+                  )
+                ORDER BY a.id DESC
+                """, id);
+
+        Map<String, BigDecimal> maxMarksBySet = new HashMap<>();
+        for (String set : VALID_SETS) {
+            BigDecimal mm = jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(max_marks), 0)
+                    FROM questions
+                    WHERE exam_id = ? AND question_set = ? AND deleted_at IS NULL
+                    """, BigDecimal.class, id, set);
+            maxMarksBySet.put(set, mm == null ? BigDecimal.ZERO : mm);
+        }
+
+        List<Map<String, Object>> rows = new ArrayList<>();
+        BigDecimal sumFinal = BigDecimal.ZERO;
+        BigDecimal highest = BigDecimal.ZERO;
+        BigDecimal maxPossibleOverall = BigDecimal.ZERO;
+        int submittedCount = 0, terminatedCount = 0;
+        int sumFailedRate = 0, failedRateSamples = 0;
+
+        for (var a : attempts) {
+            long aid = ((Number) a.get("id")).longValue();
+            String assignedSet = String.valueOf(a.get("assigned_set"));
+            String status = String.valueOf(a.get("status"));
+            if ("SUBMITTED".equals(status) || "AUTO_SUBMITTED".equals(status)) submittedCount++;
+            if ("TERMINATED".equals(status)) terminatedCount++;
+
+            BigDecimal maxMarks = maxMarksBySet.getOrDefault(assignedSet, BigDecimal.ZERO);
+            if (maxMarks.compareTo(maxPossibleOverall) > 0) maxPossibleOverall = maxMarks;
+
+            // Final (latest) submission per question for this attempt
+            List<Map<String, Object>> finalSubs = jdbc.queryForList("""
+                    SELECT s.id, s.language, s.source_code, s.score, s.submitted_at
+                    FROM submissions s
+                    WHERE s.id IN (
+                        SELECT MAX(id) FROM submissions WHERE attempt_id = ? GROUP BY question_id
+                    )
+                    ORDER BY s.id DESC
+                    """, aid);
+
+            int tcPassed = 0, tcFailed = 0;
+            long sumTimeMs = 0;
+            int timeCount = 0;
+            Integer peakMemKb = null;
+            Instant lastSubAt = null;
+            BigDecimal computedAuto = BigDecimal.ZERO;
+            List<String> timeComps = new ArrayList<>();
+            List<String> spaceComps = new ArrayList<>();
+
+            for (var s : finalSubs) {
+                long sid = ((Number) s.get("id")).longValue();
+                if (s.get("score") instanceof BigDecimal bd) computedAuto = computedAuto.add(bd);
+                Instant sat = toInstant(s.get("submitted_at"));
+                if (lastSubAt == null || (sat != null && sat.isAfter(lastSubAt))) lastSubAt = sat;
+
+                var est = ComplexityEstimator.estimate(String.valueOf(s.get("language")), String.valueOf(s.get("source_code")));
+                timeComps.add(est.timeComplexity());
+                spaceComps.add(est.spaceComplexity());
+
+                List<Map<String, Object>> tcr = jdbc.queryForList(
+                        "SELECT status, time_ms, memory_kb FROM submission_results WHERE submission_id = ?", sid);
+                for (var r : tcr) {
+                    if ("ACCEPTED".equals(String.valueOf(r.get("status")))) tcPassed++;
+                    else tcFailed++;
+                    if (r.get("time_ms") instanceof Number n) {
+                        sumTimeMs += n.longValue();
+                        timeCount++;
+                    }
+                    if (r.get("memory_kb") instanceof Number n) {
+                        int mkb = n.intValue();
+                        peakMemKb = peakMemKb == null ? mkb : Math.max(peakMemKb, mkb);
+                    }
+                }
+            }
+
+            BigDecimal autoScore = !finalSubs.isEmpty() ? computedAuto
+                    : (a.get("auto_score") instanceof BigDecimal bd ? bd : BigDecimal.ZERO);
+            BigDecimal adjustment = a.get("adjustment") instanceof BigDecimal bd ? bd : BigDecimal.ZERO;
+            BigDecimal finalScore = autoScore.add(adjustment);
+
+            sumFinal = sumFinal.add(finalScore);
+            if (finalScore.compareTo(highest) > 0) highest = finalScore;
+
+            int tcTotal = tcPassed + tcFailed;
+            Integer failedRatePct = tcTotal > 0 ? (int) Math.round(tcFailed * 100.0 / tcTotal) : null;
+            if (failedRatePct != null) {
+                sumFailedRate += failedRatePct;
+                failedRateSamples++;
+            }
+
+            // Sample test run failure rate
+            List<Map<String, Object>> runLogs = jdbc.queryForList(
+                    "SELECT details FROM activity_logs WHERE attempt_id = ? AND action = 'TEST_RUN'", aid);
+            int runTotal = 0, runFailed = 0;
+            for (var rl : runLogs) {
+                Object parsed = parseJson(rl.get("details"));
+                if (parsed instanceof Map<?, ?> dm) {
+                    runTotal++;
+                    if (!Boolean.TRUE.equals(dm.get("passed"))) runFailed++;
+                }
+            }
+            Integer runFailedRatePct = runTotal > 0 ? (int) Math.round(runFailed * 100.0 / runTotal) : null;
+
+            Instant startedAt = toInstant(a.get("started_at"));
+            Instant endedAt = toInstant(a.get("ended_at"));
+            Instant finishRef = endedAt != null ? endedAt : lastSubAt;
+            Long timeTakenSec = (startedAt != null && finishRef != null)
+                    ? Math.max(0L, java.time.Duration.between(startedAt, finishRef).getSeconds()) : null;
+
+            Integer pct = maxMarks.compareTo(BigDecimal.ZERO) > 0
+                    ? (int) Math.round(finalScore.doubleValue() * 100.0 / maxMarks.doubleValue()) : null;
+
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("attemptId", aid);
+            m.put("attemptNo", ((Number) a.get("attempt_no")).intValue());
+            m.put("fullName", a.get("full_name"));
+            m.put("email", a.get("email"));
+            m.put("rollNo", nullToEmpty(a.get("roll_no")));
+            m.put("department", nullToEmpty(a.get("department")));
+            m.put("institution", nullToEmpty(a.get("institution")));
+            m.put("assignedSet", assignedSet);
+            m.put("status", status);
+            m.put("submissionsCount", finalSubs.size());
+            m.put("autoScore", autoScore);
+            m.put("adjustment", adjustment);
+            m.put("finalScore", finalScore);
+            m.put("maxMarks", maxMarks);
+            m.put("percentage", pct);
+            m.put("passedCases", tcPassed);
+            m.put("failedCases", tcFailed);
+            m.put("totalCases", tcTotal);
+            m.put("failedRatePct", failedRatePct);
+            m.put("runTotal", runTotal);
+            m.put("runFailed", runFailed);
+            m.put("runFailedRatePct", runFailedRatePct);
+            m.put("timeTakenSec", timeTakenSec);
+            m.put("avgTimeMs", timeCount > 0 ? Math.round((double) sumTimeMs / timeCount) : null);
+            m.put("peakMemoryKb", peakMemKb);
+            m.put("timeComplexity", timeComps.isEmpty() ? null : String.join(", ", new LinkedHashSet<>(timeComps)));
+            m.put("spaceComplexity", spaceComps.isEmpty() ? null : String.join(", ", new LinkedHashSet<>(spaceComps)));
+            m.put("violationCount", ((Number) a.get("violation_count")).intValue());
+            m.put("startedAt", startedAt);
+            m.put("endedAt", endedAt);
+            rows.add(m);
+        }
+
+        // Rank by finalScore DESC, then timeTakenSec ASC, then violationCount ASC
+        rows.sort((r1, r2) -> {
+            int sc = ((BigDecimal) r2.get("finalScore")).compareTo((BigDecimal) r1.get("finalScore"));
+            if (sc != 0) return sc;
+            long t1 = r1.get("timeTakenSec") instanceof Long l ? l : Long.MAX_VALUE;
+            long t2 = r2.get("timeTakenSec") instanceof Long l ? l : Long.MAX_VALUE;
+            int tc = Long.compare(t1, t2);
+            if (tc != 0) return tc;
+            return Integer.compare((Integer) r1.get("violationCount"), (Integer) r2.get("violationCount"));
+        });
+        for (int i = 0; i < rows.size(); i++) {
+            rows.get(i).put("rank", i + 1);
+        }
+
+        BigDecimal avgScore = !rows.isEmpty()
+                ? sumFinal.divide(BigDecimal.valueOf(rows.size()), 2, java.math.RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("totalStudents", rows.size());
+        summary.put("submittedCount", submittedCount);
+        summary.put("terminatedCount", terminatedCount);
+        summary.put("avgScore", avgScore);
+        summary.put("highestScore", highest);
+        summary.put("maxMarks", maxPossibleOverall);
+        summary.put("avgFailedRatePct", failedRateSamples > 0
+                ? (int) Math.round((double) sumFailedRate / failedRateSamples) : null);
+
+        return Map.of("summary", summary, "rows", rows);
+    }
+
+    @PatchMapping("/{examId}/attempts/{attemptId}/adjustment")
+    @Transactional
+    Map<String, Object> adjustScore(@PathVariable long examId, @PathVariable long attemptId,
+                                    Authentication auth, @Valid @RequestBody AdjustScoreReq req) {
+        requireExam(examId);
+        Integer exists = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM exam_attempts WHERE id = ? AND exam_id = ?",
+                Integer.class, attemptId, examId);
+        if (exists == null || exists == 0)
+            throw new ApiException(HttpStatus.NOT_FOUND, "Attempt not found");
+
+        evaluator.recalculateExamResult(attemptId);
+        jdbc.update("UPDATE exam_results SET adjustment = ?, evaluated_at = NOW(3) WHERE attempt_id = ?",
+                req.adjustment(), attemptId);
+
+        Long adminId = (Long) auth.getPrincipal();
+        Map<String, Object> log = new LinkedHashMap<>();
+        log.put("adjustment", req.adjustment());
+        log.put("reason", req.reason() == null ? "" : req.reason().trim());
+        try {
+            jdbc.update("""
+                    INSERT INTO activity_logs (actor_id, attempt_id, action, details, created_at)
+                    VALUES (?, ?, 'SCORE_ADJUSTED', ?, NOW(3))
+                    """, adminId, attemptId, mapper.writeValueAsString(log));
+        } catch (JsonProcessingException ignored) {}
+
+        return Map.of("attemptId", attemptId, "adjustment", req.adjustment());
     }
 
     @PostMapping("/{examId}/attempts/{attemptId}/evaluate")
